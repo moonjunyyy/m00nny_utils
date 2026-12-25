@@ -6,10 +6,17 @@ the session's cache already holds (the longest common prefix) is not computed ag
 departs from what the cache holds crops the cache back to where they agree, when the cache can be cropped, or
 starts it again.
 
-The model is any module whose forward takes input_ids and its own cache object back and returns logits and the
-cache (a transformers causal LM: the keyword is `cache`, or `past_key_values` in older versions; logits_to_keep
-is used when the forward has it). The device and the sizes come from the KVStore and the model; build() plans
-the device's bytes between the weights (plan_offload) and the caches.
+The requests that are decoding (one token to feed each) are served together, one forward call for all of them:
+their sessions' caches (MetaCache, cache.py) are stacked into one batch, kept as long as the same requests are
+decoding, and given back to the sessions when one leaves or another joins. The rows hold different numbers of
+tokens: the cache gives the attention MetaTensors, whose positions mask each row (each row's position is passed
+as position_ids). A request feeding more than one token (its prefill) is served alone.
+
+The model is a module whose forward takes input_ids, position_ids and a transformers Cache back and returns
+logits (a transformers causal LM: the keyword is `cache`, or `past_key_values` in older versions; logits_to_keep
+is used when the forward has it), with scaled_dot_product_attention as its attention. The device and the sizes
+come from the KVStore and the model; build() plans the device's bytes between the weights (plan_offload) and the
+caches.
 """
 import collections
 import inspect
@@ -20,7 +27,8 @@ from typing import NamedTuple, Optional
 import torch
 
 from ...system.log import Log
-from .kv import KVStore
+from .cache import MetaCache
+from .kv import KVStore, storage_bytes
 
 log = Log(name="engine")
 
@@ -104,14 +112,26 @@ def _forward_keywords(model):
 
 class Engine:
     """Serves requests on `model` with the sessions' caches in `store`. prefill_chunk: at most this many tokens a
-    forward call (None: all that are pending), so that a long prompt does not hold the others back for long."""
+    forward call (None: all that are pending), so that a long prompt does not hold the others back for long.
+    max_batch: at most this many decoding requests in one forward call (None: all of them; 1: each alone)."""
 
-    def __init__(self, model: torch.nn.Module, store: KVStore, prefill_chunk: Optional[int] = None):
+    def __init__(self, model: torch.nn.Module, store: KVStore, prefill_chunk: Optional[int] = None,
+                 max_batch: Optional[int] = None):
         self.model = model.eval()
         self.store = store
         self.device = store.device
         self.prefill_chunk = prefill_chunk
+        self.max_batch = max_batch
         self._cache_kw, self._keep = _forward_keywords(model)
+        config = getattr(model, "config", None)
+        if config is not None and getattr(config, "_attn_implementation", "sdpa") != "sdpa" \
+                and hasattr(model, "set_attn_implementation"):
+            model.set_attn_implementation("sdpa")  # the MetaTensors are computed by scaled_dot_product_attention
+        self._windows = MetaCache.for_model(model).windows
+        self._batch: list = []          # the decoding requests whose sessions are in _batch_cache, in its rows
+        self._batch_sessions: list = []
+        self._batch_cache = None
+        self.batches = collections.deque(maxlen=100000)  # the rows of each batched forward call
         self._incoming = queue.Queue()
         self._active: list[Request] = []
         self._waiting: list[Request] = []
@@ -145,8 +165,20 @@ class Engine:
     def _loop(self):
         while self._running:
             self._take(block=not self._active)
-            for r in list(self._active):
-                self._advance(r)
+            for r in self._active:
+                if r.cancelled and not r._done.is_set():
+                    r._finish()
+            live = [r for r in self._active if not r._done.is_set()]
+            decoding = [r for r in live if self._decoding(r)]
+            batch = decoding[:self.max_batch] if len(decoding) >= 2 and (self.max_batch is None
+                                                                         or self.max_batch > 1) else []
+            self._compose(batch)
+            if batch:
+                self._advance_batch(batch)
+            in_batch = {id(r) for r in batch}
+            for r in live:
+                if id(r) not in in_batch:
+                    self._advance(r)
             self._active = [r for r in self._active if not r._done.is_set()]
             busy = {r.session_id for r in self._active}
             for r in list(self._waiting):
@@ -154,6 +186,74 @@ class Engine:
                     self._waiting.remove(r)
                     self._active.append(r)
                     busy.add(r.session_id)
+        self._compose([])
+
+    def _decoding(self, r: Request) -> bool:
+        # one token to feed, after the history: its session's cache holds what came before
+        if r._pending is None or len(r._pending) != 1:
+            return False
+        s = self.store.sessions.get(r.session_id)
+        return s is not None and bool(s.tokens) and s.cache is not None or (s is not None and r in self._batch)
+
+    def _compose(self, batch):
+        """The batch cache holding exactly `batch`'s sessions, in order: the current one given back to its
+        sessions and another stacked when they differ."""
+        if [id(r) for r in batch] == [id(r) for r in self._batch]:
+            return
+        if self._batch_cache is not None:
+            for s, c in zip(self._batch_sessions, self._batch_cache.unstack()):
+                s.cache = c
+        self._batch, self._batch_sessions, self._batch_cache = [], [], None
+        self.store.extra_bytes = 0
+        if batch:
+            sessions = [self.store.use(r.session_id) for r in batch]
+            self._batch_cache = MetaCache.stack([s.cache for s in sessions])
+            for s in sessions:
+                s.cache = None  # its rows are in the batch until it is given back
+            self._batch, self._batch_sessions = list(batch), sessions
+            self.store.extra_bytes = self._batch_bytes()
+
+    def _batch_bytes(self):
+        if self._batch_cache is None:
+            return 0
+        from .kv import _get, _slots
+        return storage_bytes([_get(h, k) for h, k in _slots(self._batch_cache)])
+
+    def _advance_batch(self, batch):
+        sessions = self._batch_sessions
+        for s in sessions:
+            self.store.use(s.id)  # used now
+        try:
+            ids = torch.tensor([[r._pending[0]] for r in batch], device=self.device)
+            positions = torch.tensor([[len(s.tokens)] for s in sessions], device=self.device)
+            keywords = {self._cache_kw: self._batch_cache, "use_cache": True, "position_ids": positions}
+            if self._keep:
+                keywords["logits_to_keep"] = 1
+            with torch.inference_mode():
+                out = self.model(input_ids=ids, **keywords)
+            self.batches.append(len(batch))
+            for i, (r, s) in enumerate(zip(batch, sessions)):
+                s.tokens.append(r._pending[0])
+                self.trace.append((r.number, 1))
+                token = sample(out.logits[i, -1], r.sampling, r._generator)
+                if token in r.stop:
+                    r._finish()
+                    continue
+                r._emit(token)
+                if len(r.generated) >= r.max_new_tokens:
+                    r._finish()
+                    continue
+                r._pending = [token]
+        except BaseException as e:  # the batch's requests fail; their sessions start again
+            log.error(f"batch of {len(batch)} requests: {type(e).__name__}: {e}")
+            for r, s in zip(batch, sessions):
+                s.reset()
+                if not r._done.is_set():
+                    r._finish(e)
+            self._batch, self._batch_sessions, self._batch_cache = [], [], None
+        finally:
+            self.store.extra_bytes = self._batch_bytes()
+            self.store.settle(active=set(sessions))
 
     def _take(self, block):
         try:
@@ -226,6 +326,8 @@ class Engine:
         return history[common:]
 
     def _forward(self, s, chunk) -> torch.Tensor:
+        if s.cache is None:
+            s.cache = MetaCache(self._windows)
         ids = torch.tensor([chunk], device=self.device)
         keywords = {self._cache_kw: s.cache, "use_cache": True}
         if self._keep:
@@ -240,7 +342,8 @@ class Engine:
 
 def build(model_name_or_path: str, directory: str, kv_bytes: int, device=None, budget: Optional[int] = None,
           reserve: int = 0, host_kv_bytes: int = 0, quantize_ids: list[str] = [], quantize_group: int = 32,
-          prefill_chunk: Optional[int] = None, config_kwargs: dict = {}, **expressions) -> Engine:
+          prefill_chunk: Optional[int] = None, max_batch: Optional[int] = None, config_kwargs: dict = {},
+          **expressions) -> Engine:
     """An engine on the transformers causal LM of `model_name_or_path`, the device's bytes planned at run time.
 
     budget: the bytes the weights and the caches may take on the device (None: what the device has free now, less
@@ -266,6 +369,6 @@ def build(model_name_or_path: str, directory: str, kv_bytes: int, device=None, b
                                    quantize_group=quantize_group, offload_ids=plan.offload_ids,
                                    prefetch=plan.prefetch, **expressions)
     store = KVStore(device, kv_bytes, directory, host_budget=host_kv_bytes)
-    engine = Engine(model, store, prefill_chunk=prefill_chunk)
+    engine = Engine(model, store, prefill_chunk=prefill_chunk, max_batch=max_batch)
     engine.plan = plan
     return engine

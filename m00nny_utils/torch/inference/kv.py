@@ -119,6 +119,7 @@ class KVStore:
         self._lock = threading.RLock()
         self.moves = {(DEVICE, HOST): 0, (DEVICE, DISK): 0, (HOST, DISK): 0, (HOST, DEVICE): 0, (DISK, DEVICE): 0}
         self.from_pending = 0  # sessions brought back from a host copy whose file was not written yet
+        self.extra_bytes = 0   # device bytes held outside the sessions (the engine's batch)
         self._d2h = None if self.device.type == "cpu" else torch.Stream(device=self.device)
         self._writes = queue.Queue()
         self._writer = threading.Thread(target=self._write_loop, name="kv-writer", daemon=True)
@@ -137,12 +138,13 @@ class KVStore:
                 self._bring(s)
             return s
 
-    def settle(self, active: Optional[SessionKV] = None):
+    def settle(self, active=None):
         """After a step: push out the least recently used sessions until the device holds at most the budget
-        (never `active`), then the host likewise."""
+        (never `active`: a session or a collection of them), then the host likewise."""
+        keep = {id(a) for a in (active if isinstance(active, (set, list, tuple)) else (active,)) if a is not None}
         with self._lock:
             while self.device_bytes() > self.budget:
-                victims = sorted((s for s in self.sessions.values() if s.where == DEVICE and s is not active
+                victims = sorted((s for s in self.sessions.values() if s.where == DEVICE and id(s) not in keep
                                   and s.cache is not None), key=lambda s: s.used)
                 if not victims:
                     break
@@ -177,7 +179,8 @@ class KVStore:
     # ── accounting ──
 
     def device_bytes(self) -> int:
-        return storage_bytes([t for s in self.sessions.values() if s.where == DEVICE for t in s.tensors()])
+        return storage_bytes([t for s in self.sessions.values() if s.where == DEVICE for t in s.tensors()]) \
+            + self.extra_bytes
 
     def host_bytes(self) -> int:
         return storage_bytes([t for s in self.sessions.values() if s.where == HOST for t in s.tensors()])
