@@ -8,6 +8,6 @@
    planned between the weights and the caches at run time).
 """
 from .kv import KVStore, SessionKV, kv_budget
-from .engine import Engine, Request, Sampling, build
+from .engine import Control, Engine, Request, Sampling, build
 
 __all__ = ["KVStore", "SessionKV", "kv_budget", "Engine", "Request", "Sampling", "build"]

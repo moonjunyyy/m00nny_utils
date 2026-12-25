@@ -27,6 +27,8 @@ class Delta(Representation):
 
     def change(self) -> torch.Tensor:
         """The change alone, dense, in the base's dtype."""
+        if _rank_weights(self.owner) is not None:
+            raise NotImplementedError(f"{type(self.owner).__name__}: adapters per row have no single dense change")
         f = self.owner.factors()
         if f is None:
             return self.owner.delta().to(self.dtype)
@@ -44,13 +46,27 @@ class Delta(Representation):
         return False
 
 
+def _rank_weights(owner):
+    # (B, rank): each row's weight on each rank of the factors, for an owner whose adapters differ by row
+    get = getattr(owner, "rank_weights", None)
+    return get() if get is not None else None
+
+
 def _delta_linear(input, weight, bias=None):
     output = F.linear(input, weight.base, bias)
     f = weight.owner.factors()
+    w = _rank_weights(weight.owner)
     if f is None:
+        if w is not None:
+            raise NotImplementedError(f"{type(weight.owner).__name__}: adapters per row need factors")
         return output + F.linear(input, weight.owner.delta().to(input.dtype))
     A, B, scale, mask = f
-    low = (input.to(A.dtype) @ A) @ B.T * scale
+    low = input.to(A.dtype) @ A
+    if w is not None:
+        if low.dim() < 2 or low.shape[0] != w.shape[0]:
+            raise ValueError(f"adapters for {w.shape[0]} rows, an input of {tuple(input.shape)}")
+        low = low * w.reshape(w.shape[0], *([1] * (low.dim() - 2)), w.shape[1]).to(low.dtype)
+    low = low @ B.T * scale
     if mask is not None:
         low = low * mask.reshape(-1).to(low.dtype)
     return output + low.to(output.dtype)

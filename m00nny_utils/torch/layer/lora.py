@@ -18,6 +18,17 @@ F.linear is the module's own weight (a plain tensor, or a Shard or an Int4)
 plus x A B^T, the sum never made.  The handler stands on the module through a
 ``CallSite`` (forward hooks): the module's ``forward`` is not replaced.
 
+Adapters per row — ``set_rows(specs)``: each row of the input (its first
+dimension: the sessions of a batch) gets its own adapters, an adapter's name,
+several with weights (the row's change is their weighted sum: linear in the
+adapters), or none.  The adapters of all the rows are concatenated along the
+rank, as ``active`` ones are, and each row weighs the ranks of its own:
+
+    y_b = x_b W^T + scale * ((x_b A_cat) * w_b) B_cat^T,
+
+w_b the row's weight on each rank (0 on the ranks of adapters it does not use).
+``set_rows(None)`` goes back to the active adapters for every row.
+
 Module-handle form — ``apply_lora``, ``get_handle``, ``LoRAHandle``, further
 down — keeps the same layer handler as a submodule of the module it adapts:
 the model's state_dict saves the adapters next to the weights, under the
@@ -77,6 +88,8 @@ class _LayerLoRA(_MetaPEFTHandler):
         for _n in names:
             self.add_lora(_n)
         self.active = [names[0]]
+        # adapter name -> (B,) weight of each row (set_rows); None: the active adapters for every row
+        self.rows = None
         self._site = CallSite(self.module, params={weight_name: self._adapted_weight},
                               inputs=self._seen)
         self.enable()
@@ -99,7 +112,10 @@ class _LayerLoRA(_MetaPEFTHandler):
             self._observe(args[0])
 
     def _adapted_weight(self):
-        # what the module reads as its weight for the length of the call: the weight and the active adapters
+        # what the module reads as its weight for the length of the call: the weight and the active adapters (or
+        # the rows' adapters, set_rows)
+        if self.rows is not None:
+            return Delta(self.weight, self) if self.rows else None
         return Delta(self.weight, self) if self.active else None
 
     def _observe(self, x):
@@ -128,6 +144,37 @@ class _LayerLoRA(_MetaPEFTHandler):
     def names(self):
         return list(self._as.keys())
 
+    def set_rows(self, specs):
+        """The adapters of each row of the input (its first dimension) for the calls that follow. `specs` has one
+        entry a row: an adapter's name, a dict of names and weights, {} for none, or None for the active adapters;
+        `specs` None goes back to the active adapters for every row."""
+        if specs is None:
+            self.rows = None
+            return
+        names, rows = [], []
+        for spec in specs:
+            if spec is None:
+                spec = {_n: 1.0 for _n in self.active}
+            elif isinstance(spec, str):
+                spec = {spec: 1.0}
+            else:
+                spec = dict(spec)
+            for _n in spec:
+                if _n not in self._as:
+                    raise KeyError(f"no adapter {_n!r} (the adapters: {list(self._as)})")
+                if _n not in names:
+                    names.append(_n)
+            rows.append(spec)
+        self.rows = {_n: torch.tensor([float(_s.get(_n, 0.0)) for _s in rows], dtype=self._as[_n].dtype,
+                                      device=self._as[_n].device) for _n in names}
+
+    def rank_weights(self):
+        """(B, rank of the adapters factors() gives): each row's weight on each of their ranks, while set_rows is
+        in force; None otherwise."""
+        if self.rows is None:
+            return None
+        return torch.cat([_w[:, None].expand(-1, self._as[_n].shape[1]) for _n, _w in self.rows.items()], 1)
+
     def set_trainable(self, name: str, down: bool = True, up: bool = True):
         """Only adapter `name` trains; `down` / `up` choose which half."""
         for _n in self._as.keys():
@@ -135,6 +182,8 @@ class _LayerLoRA(_MetaPEFTHandler):
             self._bs[_n].requires_grad = up and _n == name
 
     def delta(self):
+        if self.rows is not None:
+            raise NotImplementedError("adapters per row (set_rows) have no single dense change")
         if not self.active:
             return self.weight.new_zeros(())
         _a = torch.cat([self._as[_n] for _n in self.active], dim=1)
@@ -147,10 +196,11 @@ class _LayerLoRA(_MetaPEFTHandler):
     def factors(self):
         """(A, B, scale, row_mask) of the active adapters: delta() = scale * B A^T (rows masked).  None when
         a subclass computes delta() its own way: the change is then taken as delta(), dense."""
-        if type(self).delta is not _LayerLoRA.delta or not self.active:
+        names = list(self.rows) if self.rows is not None else self.active
+        if type(self).delta is not _LayerLoRA.delta or not names:
             return None
-        _a = torch.cat([self._as[_n] for _n in self.active], dim=1)
-        _b = torch.cat([self._bs[_n] for _n in self.active], dim=1)
+        _a = torch.cat([self._as[_n] for _n in names], dim=1)
+        _b = torch.cat([self._bs[_n] for _n in names], dim=1)
         return _a, _b, self.lora_scale, self.row_mask
 
 
@@ -229,6 +279,11 @@ class LoRAHandler(_MetaPEFTHandler):
         for lora in self.loras:
             lora.activate(name)
 
+    def set_rows(self, specs):
+        """Adapters per row of the input, in every adapted weight (_LayerLoRA.set_rows)."""
+        for lora in self.loras:
+            lora.set_rows(specs)
+
     def add_lora(self, name: str):
         for lora in self.loras:
             lora.add_lora(name)
@@ -277,6 +332,11 @@ class LoRAHandle:
         # no adapter active: each module computes with its own weight
         for lora in self.loras:
             lora.active = []
+
+    def set_rows(self, specs):
+        """Adapters per row of the input, in every adapted weight (_LayerLoRA.set_rows)."""
+        for lora in self.loras:
+            lora.set_rows(specs)
 
     def add_lora(self, name: str, active_init: bool = False):
         for lora in self.loras:

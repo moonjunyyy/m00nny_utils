@@ -12,6 +12,12 @@ decoding, and given back to the sessions when one leaves or another joins. The r
 tokens: the cache gives the attention MetaTensors, whose positions mask each row (each row's position is passed
 as position_ids). A request feeding more than one token (its prefill) is served alone.
 
+A session may have adapters and a prompt of its own (set_adapter, set_prompt). The adapters are chosen for each
+row of every forward call (the model's _LayerLoRA weights: set_rows, the rows of a batch each with its session's),
+a session without its own using the model's active ones; the prompt is put into every cache made for the session
+(MetaCache's prompt slots), so a cache started again has it too. Either change starts the session's cache again:
+its next request computes its history with them.
+
 The model is a module whose forward takes input_ids, position_ids and a transformers Cache back and returns
 logits (a transformers causal LM: the keyword is `cache`, or `past_key_values` in older versions; logits_to_keep
 is used when the forward has it). Its attention function is replaced (attention.py); a model that computes
@@ -20,6 +26,7 @@ come from the KVStore and the model; build() plans the device's bytes between th
 caches.
 """
 import collections
+import contextlib
 import inspect
 import queue
 import threading
@@ -40,6 +47,22 @@ class Sampling(NamedTuple):
     temperature: float = 0.0
     top_p: float = 1.0
     seed: Optional[int] = None
+
+
+class Control:
+    """A change to a session (its adapters, its prompt), made by the engine's worker between its requests, in
+    the order it was submitted among them. wait() returns when it is made (and raises what it raised)."""
+
+    def __init__(self, session_id, change):
+        self.session_id, self._change = session_id, change
+        self._done = threading.Event()
+        self.error = None
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise TimeoutError(f"the change to session {self.session_id!r} is not made yet")
+        if self.error is not None:
+            raise self.error
 
 
 def sample(logits: torch.Tensor, sampling: Sampling, generator: Optional[torch.Generator]) -> int:
@@ -117,7 +140,7 @@ class Engine:
     max_batch: at most this many decoding requests in one forward call (None: all of them; 1: each alone)."""
 
     def __init__(self, model: torch.nn.Module, store: KVStore, prefill_chunk: Optional[int] = None,
-                 max_batch: Optional[int] = None):
+                 max_batch: Optional[int] = None, loras=None):
         self.model = model.eval()
         self.store = store
         self.device = store.device
@@ -128,6 +151,10 @@ class Engine:
         from .attention import use as use_meta_attention
         self.meta_attention = use_meta_attention(model)
         self._windows = MetaCache.for_model(model).windows
+        # the adapted weights whose adapters are chosen per row (the model's _LayerLoRA, or those given), and each
+        # session's own: {"adapter": spec}, {"prompt": {layer: (keys, values)}, "on": ...}
+        self._loras = list(loras) if loras is not None else _find_loras(model)
+        self._conf: dict = {}
         self._batch: list = []          # the decoding requests whose sessions are in _batch_cache, in its rows
         self._batch_sessions: list = []
         self._batch_cache = None
@@ -154,6 +181,42 @@ class Engine:
     def generate(self, session_id, tokens, max_new_tokens: int = 256, sampling: Sampling = Sampling(),
                  stop=()) -> list[int]:
         return self.submit(session_id, tokens, max_new_tokens, sampling, stop).result()
+
+    def set_adapter(self, session_id, spec) -> Control:
+        """The session's adapters from its next request on: an adapter's name, a dict of names and weights (their
+        weighted sum), {} for none; None: the model's active ones (_LayerLoRA.set_rows takes one of these a row).
+        The session's cache starts again."""
+        if spec is not None and not self._loras:
+            raise ValueError("the model has no adapted weights (_LayerLoRA) to choose adapters of")
+
+        def change(conf):
+            if spec is None:
+                conf.pop("adapter", None)
+            else:
+                conf["adapter"] = spec if isinstance(spec, str) else dict(spec)
+        return self._control(session_id, change)
+
+    def set_prompt(self, session_id, prompt, on=None) -> Control:
+        """The session's prompt from its next request on: for each layer (a list in layer order, None for a layer
+        without, or a dict of layer indices) its keys and values (heads, P, D), or (1, heads, P, D); `on` which of
+        its slots are seen (MetaLayer.prompt_on: a bool, P of them, or a dict of layer indices); prompt None: none.
+        The session's cache starts again."""
+        if prompt is not None:
+            items = prompt.items() if isinstance(prompt, dict) else enumerate(prompt)
+            prompt = {int(i): (kv[0], kv[1]) for i, kv in items if kv is not None}
+
+        def change(conf):
+            if not prompt:
+                conf.pop("prompt", None)
+                conf.pop("on", None)
+            else:
+                conf["prompt"], conf["on"] = prompt, on
+        return self._control(session_id, change)
+
+    def _control(self, session_id, change) -> Control:
+        c = Control(session_id, change)
+        self._incoming.put(c)
+        return c
 
     def close(self):
         self._running = False
@@ -184,9 +247,57 @@ class Engine:
             for r in list(self._waiting):
                 if r.session_id not in busy:
                     self._waiting.remove(r)
-                    self._active.append(r)
-                    busy.add(r.session_id)
+                    if isinstance(r, Control):
+                        self._apply(r)
+                    else:
+                        self._active.append(r)
+                        busy.add(r.session_id)
         self._compose([])
+
+    def _apply(self, c: Control):
+        # a change to a session that has no request in hand: its rows given back from the batch, its settings
+        # changed, its cache started again
+        try:
+            if any(s.id == c.session_id for s in self._batch_sessions):
+                self._compose([])
+            conf = self._conf.setdefault(c.session_id, {})
+            c._change(conf)
+            if not conf:
+                del self._conf[c.session_id]
+            self.store.use(c.session_id).reset()
+        except BaseException as e:
+            c.error = e
+        finally:
+            c._done.set()
+
+    def _new_cache(self, session_id):
+        cache = MetaCache(self._windows)
+        conf = self._conf.get(session_id, {})
+        if conf.get("prompt"):
+            if self._windows is None:
+                raise ValueError("a prompt needs the model's layers known (the cache its config describes)")
+            on = conf.get("on")
+            for i, (keys, values) in conf["prompt"].items():
+                cache.set_prompt(i, keys.to(self.device), values.to(self.device),
+                                 on.get(i) if isinstance(on, dict) else on)
+        return cache
+
+    @contextlib.contextmanager
+    def _rows(self, session_ids):
+        # the adapters of each row for one forward call: a session's own, the active ones for the others; nothing
+        # is set when no session of the call has its own
+        confs = [self._conf.get(i, {}) for i in session_ids]
+        if not self._loras or not any("adapter" in c for c in confs):
+            yield
+            return
+        specs = [c.get("adapter") for c in confs]
+        try:
+            for lora in self._loras:
+                lora.set_rows(specs)
+            yield
+        finally:
+            for lora in self._loras:
+                lora.set_rows(None)
 
     def _decoding(self, r: Request) -> bool:
         # one token to feed, after the history: its session's cache holds what came before
@@ -229,7 +340,7 @@ class Engine:
             keywords = {self._cache_kw: self._batch_cache, "use_cache": True, "position_ids": positions}
             if self._keep:
                 keywords["logits_to_keep"] = 1
-            with torch.inference_mode():
+            with torch.inference_mode(), self._rows([s.id for s in sessions]):
                 out = self.model(input_ids=ids, **keywords)
             self.batches.append(len(batch))
             for i, (r, s) in enumerate(zip(batch, sessions)):
@@ -261,7 +372,13 @@ class Engine:
         except queue.Empty:
             return
         while True:
-            if r is not None:
+            if isinstance(r, Control):
+                # made after the session's requests in hand (until they end the cache is theirs)
+                if any(a.session_id == r.session_id for a in self._active + self._waiting):
+                    self._waiting.append(r)
+                else:
+                    self._apply(r)
+            elif r is not None:
                 # one request a session at a time: the cache is the session's
                 if any(a.session_id == r.session_id for a in self._active):
                     self._waiting.append(r)
@@ -327,17 +444,26 @@ class Engine:
 
     def _forward(self, s, chunk) -> torch.Tensor:
         if s.cache is None:
-            s.cache = MetaCache(self._windows)
+            s.cache = self._new_cache(s.id)
         ids = torch.tensor([chunk], device=self.device)
         keywords = {self._cache_kw: s.cache, "use_cache": True}
         if self._keep:
             keywords["logits_to_keep"] = 1
-        with torch.inference_mode():
+        with torch.inference_mode(), self._rows([s.id]):
             out = self.model(input_ids=ids, **keywords)
         cache = out.get("cache") if hasattr(out, "get") else None
         s.cache = cache if cache is not None else out.get("past_key_values")
         s.tokens.extend(chunk)
         return out.logits[0, -1]
+
+
+def _find_loras(model):
+    """The model's adapted weights whose adapters can be chosen per row (_LayerLoRA among its modules)."""
+    try:
+        from ..layer.lora import _LayerLoRA
+    except ImportError:
+        return []
+    return [m for m in model.modules() if isinstance(m, _LayerLoRA)]
 
 
 def build(model_name_or_path: str, directory: str, kv_bytes: int, device=None, budget: Optional[int] = None,
