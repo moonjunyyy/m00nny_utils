@@ -1,3 +1,5 @@
+import re
+
 import torch
 from torch import Tensor, nn
 from re import Pattern
@@ -12,6 +14,19 @@ _Param = TypeVar('_Param', bound=torch.nn.Parameter)
 _PreForwardHook = Callable[[_Module, _Tensor], None]
 _ForwardHook = Callable[[_Module, _Tensor, _Tensor], None]
 _BackwardHook = Callable[[_Module, _Tensor], None]
+
+
+def module_attribute(module: torch.nn.Module, pattern: str, kind=int) -> dict:
+    """{name: value} of the attributes of `module` whose names match `pattern` (re.fullmatch) and whose values are
+    of `kind` (bool is not an int here): its own instance attributes, then those of its `config` when it has one
+    (transformers keeps the sizes there). Reads two dicts: it is meant to run once, when a handler is made."""
+    found = {}
+    config = getattr(module, "config", None)
+    for source in (vars(module), vars(config) if hasattr(config, "__dict__") else {}):
+        for name, value in source.items():
+            if isinstance(value, kind) and not isinstance(value, bool) and re.fullmatch(pattern, name):
+                found.setdefault(name, value)
+    return found
 
 
 class _MetaPEFTHandler(nn.Module):

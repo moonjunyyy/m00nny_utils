@@ -34,8 +34,8 @@ class _LayerCodaPrompt(_LayerPromptTuning):
     def __init__(
         self,
         module: nn.Module,
-        embed_dim: int = 768,
-        num_heads: int = 12,
+        embed_dim: int = None,
+        num_heads: int = None,
         embedding_key: str = 'cls',
         pool_size: int = 100,
         prompt_length: int = 8,
@@ -68,7 +68,7 @@ class _LayerCodaPrompt(_LayerPromptTuning):
         # block is frozen by requires_grad, so no optimizer touches it again
         # (weight decay included).
         del self.prompt_pool, self.prompt_key
-        _m, _l, _d = self.per_task, prompt_length, embed_dim
+        _m, _l, _d = self.per_task, prompt_length, self.embed_dim
         self.coda_p = nn.ParameterList(
             [nn.Parameter(torch.zeros(_m, _l, _d)) for _ in range(num_tasks)])
         self.coda_k = nn.ParameterList(

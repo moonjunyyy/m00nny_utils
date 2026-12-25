@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from typing import Union, List, Callable, TypeVar
 from re import Pattern
-from ._hook_handler import _MetaPEFTHandler
+from ._hook_handler import _MetaPEFTHandler, module_attribute
 from ..substitution import CallSite
 # import torch.distributed as dist
 
@@ -19,12 +19,48 @@ _ForwardHook = Callable[[_Module, _Tensor, _Tensor], None]
 _BackwardHook = Callable[[_Module, _Tensor], None]
 
 
+# The attention's sizes, by the names its attributes have (module_attribute): the number of heads, the width, and
+# the width of a head; and the parameter a width can be read from when no attribute gives it.
+HEADS_ATTRIBUTE = r"(num_heads|n_heads|num_attention_heads)"
+WIDTH_ATTRIBUTE = r"(embed_dim|hidden_size|dim)"
+HEAD_WIDTH_ATTRIBUTE = r"(head_dim|head_size)"
+WIDTH_PARAMETER = r".*(qkv|in_proj|q_proj)[._]?weight"
+
+
+def attention_dims(attn: nn.Module, embed_dim: int = None, num_heads: int = None):
+    """(embed_dim, num_heads) of an attention module, read from its attributes (and its config), the width else
+    from the input side of its first projection; a value given must agree with the one read. Raises when neither
+    gives one, or when its attributes disagree."""
+    def one(pattern, what):
+        values = set(module_attribute(attn, pattern).values())
+        if len(values) > 1:
+            raise ValueError(f"{type(attn).__name__}: its attributes give {what} {sorted(values)}")
+        return values.pop() if values else None
+    width, heads, head_width = (one(WIDTH_ATTRIBUTE, "widths"), one(HEADS_ATTRIBUTE, "head counts"),
+                                one(HEAD_WIDTH_ATTRIBUTE, "head widths"))
+    if width is None:
+        for name, param in attn.named_parameters():
+            if re.fullmatch(WIDTH_PARAMETER, name):
+                width = param.shape[-1]
+                break
+    if heads is None and head_width and width:
+        heads = width // head_width
+    for what, read, given in (("embed_dim", width, embed_dim), ("num_heads", heads, num_heads)):
+        if read is not None and given is not None and read != given:
+            raise ValueError(f"{type(attn).__name__}: {what}={given} given, its attributes say {read}")
+    width, heads = width if width is not None else embed_dim, heads if heads is not None else num_heads
+    if width is None or heads is None:
+        raise ValueError(f"{type(attn).__name__}: no attribute gives its "
+                         f"{'embed_dim' if width is None else 'num_heads'}; give it")
+    return width, heads
+
+
 class _LayerPromptTuning(_MetaPEFTHandler):
     def __init__(
         self,
         module: _Module,
-        embed_dim: int = 768,
-        num_heads: int = 12,
+        embed_dim: int = None,
+        num_heads: int = None,
         embedding_key: str = 'mean',
         global_pool: str = 'token',
         prompt_fn: str = 'prefix',
@@ -89,8 +125,8 @@ class _LayerPromptTuning(_MetaPEFTHandler):
             due=lambda: self.query_embed is not None,
         )
 
-        self.embed_dim = embed_dim
-        self.num_heads = num_heads
+        # read from the attention (None: as it says; a value given must agree)
+        self.embed_dim, self.num_heads = attention_dims(self.attn_module, embed_dim, num_heads)
         self.embedding_key = embedding_key
         self.pool_size = pool_size
         self.prompt_length = prompt_length
@@ -227,8 +263,11 @@ class _LayerPromptTuning(_MetaPEFTHandler):
             raise RuntimeError(f"{type(self.attn_module).__name__}: no parameter matched the projection "
                                "expressions ((qkv|in_proj).weight, q_proj / k_proj / v_proj .weight)")
         # (source, batch, dim) as the function takes them; _get_qkv reads (batch, tokens, dim)
-        _, k, _ = self._get_qkv(key.transpose(0, 1))
-        _, _, v = self._get_qkv(value.transpose(0, 1))
+        if key is value:  # one input (a self-attention): one projection gives both
+            _, k, v = self._get_qkv(key.transpose(0, 1))
+        else:
+            _, k, _ = self._get_qkv(key.transpose(0, 1))
+            _, _, v = self._get_qkv(value.transpose(0, 1))
         B, H, S, d = k.shape
         pk, pv = self._prefix(k)
         L = pk.shape[-2]
@@ -312,8 +351,8 @@ class _LayerRainbowPrompt(_LayerPromptTuning):
     def __init__(
         self,
         module: _Module,
-        embed_dim: int = 768,
-        num_heads: int = 12,
+        embed_dim: int = None,
+        num_heads: int = None,
         embedding_key: str = 'mean',
         global_pool: str = 'token',
         prompt_fn: str = 'prefix',
@@ -359,12 +398,12 @@ class _LayerRainbowPrompt(_LayerPromptTuning):
         self._similarity = None
 
         if self.use_linear:
-            self.query_matcher = nn.Linear(embed_dim, D2)
-            self.key_matcher = nn.Linear(embed_dim, D2)
-            self.value_matcher = nn.Linear(embed_dim, D2)
-            self.dense = nn.Linear(D2, embed_dim)
-        self.fc1 = nn.Linear(embed_dim, D1)
-        self.fc2 = nn.Linear(D1, embed_dim)
+            self.query_matcher = nn.Linear(self.embed_dim, D2)
+            self.key_matcher = nn.Linear(self.embed_dim, D2)
+            self.value_matcher = nn.Linear(self.embed_dim, D2)
+            self.dense = nn.Linear(D2, self.embed_dim)
+        self.fc1 = nn.Linear(self.embed_dim, D1)
+        self.fc2 = nn.Linear(D1, self.embed_dim)
 
         self.stored_rainbow_prompts = nn.Parameter(
             torch.zeros(
@@ -563,8 +602,8 @@ class RainbowPromptHandler(_MetaPEFTHandler):
     def __init__(
         self,
         module: nn.Module,
-        num_heads: int = 12,
-        embed_dim: int = 768,
+        num_heads: int = None,
+        embed_dim: int = None,
         embedding_key: str = 'mean',
         prompt_tune_idx: List[int] = [],
         prefix_tune_idx: List[int] = [],

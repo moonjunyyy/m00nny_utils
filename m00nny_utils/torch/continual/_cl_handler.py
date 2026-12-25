@@ -148,12 +148,9 @@ def vit_attention(layer: nn.Module):
 
 
 def vit_dims(module: nn.Module):
-    """(embed_dim, num_heads) read from the first attention module."""
-    attn = vit_attention(vit_layers(module)[0])
-    embed_dim = getattr(attn, "embed_dim", None)
-    if embed_dim is None:
-        embed_dim = attn.qkv.in_features
-    return embed_dim, attn.num_heads
+    """(embed_dim, num_heads) read from the first attention module (layer.prompt.attention_dims)."""
+    from ..layer.prompt import attention_dims
+    return attention_dims(vit_attention(vit_layers(module)[0]))
 
 
 def vit_tokens(module: nn.Module, x: torch.Tensor) -> torch.Tensor:
