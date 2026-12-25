@@ -1,12 +1,13 @@
 import re
 import json
+from glob import glob
 from os import path
 
 import torch
-import torch.distributed as dist
 from ...system.log import Log
 from ...system.task_pool import Task
-from .info import MultiprocessDeviceInfo, TensorParallelInfo
+from .info import MultiprocessDeviceInfo, TensorParallelInfo  # noqa: F401 (the records the runtime passes)
+from .meta_device_context import MetaDeviceContext
 from .sharded_modules import (
     ShardedEmbedding,
     ShardedLinear,
@@ -15,6 +16,13 @@ from .sharded_modules import (
 )
 
 log = Log(name="load_parallel")
+
+# The modules that hold a part of their tensors: each says which part (shard_of).
+SHARDED_MODULES = (ShardedEmbedding, ShardedLinear, ShardedConv1D, ShardedConv2D)
+
+# The expressions are parameters: each is matched (re.match) against the dotted name of a module, the name it
+# has in the model (layers.0.self_attn.q_proj). They are the fields of TensorParallelInfo, by the same names,
+# so a record passes as **dataclasses.asdict(info).
 
 
 def _set_module(
@@ -38,38 +46,25 @@ def _check_regex_match(name: str, regex_list: list[str]) -> bool:
 
 def convert_to_sharded_module(
     module: torch.nn.Module,
-    parallel_info: TensorParallelInfo
+    embed_parallel_ids: list[str] = [],
+    row_parallel_ids: list[str] = [],
+    col_parallel_ids: list[str] = [],
+    seq_parallel_ids: list[str] = [],
+    conv_parallel_ids: list[str] = [],
 ) -> torch.nn.Module:
-    embed_parallel_ids = parallel_info.embed_parallel_ids
-    row_parallel_ids = parallel_info.row_parallel_ids
-    col_parallel_ids = parallel_info.col_parallel_ids
-    conv_parallel_ids = parallel_info.conv_parallel_ids
-
+    """The module, with every submodule at any depth whose name an expression matches replaced by its sharded
+    module: embed → ShardedEmbedding, row → ShardedLinear(row_parallel=True), col → ShardedLinear(row_parallel=
+    False), conv → ShardedConv1D / ShardedConv2D."""
     # The sequeance parallel, adopted to the normalization layer
     # can be model dependant, so it is not implemented here.
-    # seq_parallel_ids = parallel_info.seq_parallel_ids
-
-    for name, child in module.named_children():
-        if _check_regex_match(
-            name, embed_parallel_ids
-        ) and isinstance(child, torch.nn.Embedding):
-            setattr(module, name, ShardedEmbedding(child))
-        elif _check_regex_match(
-            name, row_parallel_ids
-        ) and isinstance(child, torch.nn.Linear):
-            setattr(module, name, ShardedLinear(child, row_parallel=True))
-        elif _check_regex_match(
-            name, col_parallel_ids
-        ) and isinstance(child, torch.nn.Linear):
-            setattr(module, name, ShardedLinear(child, row_parallel=False))
-        elif _check_regex_match(
-            name, conv_parallel_ids
-        ) and isinstance(child, torch.nn.Conv1d):
-            setattr(module, name, ShardedConv1D(child))
-        elif _check_regex_match(
-            name, conv_parallel_ids
-        ) and isinstance(child, torch.nn.Conv2d):
-            setattr(module, name, ShardedConv2D(child))
+    return _convert_to_sharded_module_recursive(
+        module,
+        embed_parallel_ids,
+        row_parallel_ids,
+        col_parallel_ids,
+        seq_parallel_ids,
+        conv_parallel_ids,
+    )
 
 
 def _convert_to_sharded_module_recursive(
@@ -81,7 +76,8 @@ def _convert_to_sharded_module_recursive(
     conv_parallel_ids: list[str] = [],
     prefix: str = "",
 ) -> torch.nn.Module:
-    for module_name, module in model.named_modules():
+    # The modules are listed before any is replaced: the walk does not go into a module it has just put in.
+    for module_name, module in list(model.named_modules()):
         if (
             any(re.match(_expression, module_name,)
                 for _expression in embed_parallel_ids) and
@@ -138,96 +134,145 @@ def _convert_to_sharded_module_recursive(
 def _load_single_tensor_shareded(
     name: str,
     path: str,
-    mode: int,
-    num_shard: int,
-    pos_shard: int,
-    device_id: int,
-    dtype: torch.dtype
+    index,
+    dtype: torch.dtype,
+    device,
 ) -> torch.Tensor:
-    # The share is all that is read from the file (m00nny_utils.safetensor: csrc/utils/safetensor.h), and it
+    # Only the block `index` names is read from the file (m00nny_utils.safetensor: csrc/utils/safetensor.h), and it
     # comes in the parameter's dtype on the device. A read does not hold the GIL: the Tasks can read at once.
     # (Imported here: the reader is part of the built library, which this module does not need to be imported.)
     from ...safetensor import Safetensor
-    f = Safetensor(path)
-    index = None  # the whole tensor
-    if mode != 0:
-        dim = f.info(name)["shape"]
-        if 'weight' in name:
-            dim_in = dim[1]
-            dim_out = dim[0]
-            if mode == 1:
-                dim_slice = dim_in // num_shard
-                index = (
-                    slice(None),
-                    slice(dim_slice * pos_shard, dim_slice * (pos_shard + 1)))
-            elif mode == 2:
-                dim_slice = dim_out // num_shard
-                index = slice(dim_slice * pos_shard, dim_slice * (pos_shard + 1))
-            elif mode == 3:
-                dim_slice = (
-                    dim_out // num_shard +
-                    int(dim_out % num_shard != 0)
-                )
-                index = slice(dim_slice * pos_shard, dim_slice * (pos_shard + 1))
-            else:
-                return None
-        else:
-            dim_out = dim[0]
-            if mode == 2:
-                dim_slice = dim_out // num_shard
-                index = slice(dim_slice * pos_shard, dim_slice * (pos_shard + 1))
-            elif mode != 1:  # mode 1: the whole tensor
-                return None
-    return f.read(name, index, dtype=dtype, device=device_id)
+    return Safetensor(path).read(name, index, dtype=dtype, device=device)
+
+
+def _weight_files(location: str) -> dict[str, str]:
+    """Where each tensor of a checkpoint folder is: the weight maps of its *.safetensors.index.json, or, without
+    one, the names in each of its *.safetensors files."""
+    files = {}
+    for index in sorted(glob(path.join(location, "*.safetensors.index.json"))):
+        with open(index) as f:
+            for name, file in json.load(f)["weight_map"].items():
+                files[name] = path.join(location, file)
+    if not files:
+        from ...safetensor import Safetensor
+        for file in sorted(glob(path.join(location, "*.safetensors"))):
+            for name in Safetensor(file).keys():
+                files[name] = file
+    if not files:
+        raise FileNotFoundError(f"{location}: no *.safetensors.index.json and no *.safetensors file")
+    return files
+
+
+def _checkpoint_name(name: str, checkpoint_names: list[tuple[str, str]]) -> str:
+    # The name a parameter has in the checkpoint: each (expression, replacement) in order, by re.sub.
+    for expression, replacement in checkpoint_names:
+        name = re.sub(expression, replacement, name)
+    return name
+
+
+def load_as_sharded_module(
+    model: torch.nn.Module,
+    model_name_or_path: str,
+    embed_parallel_ids: list[str] = [],
+    row_parallel_ids: list[str] = [],
+    col_parallel_ids: list[str] = [],
+    seq_parallel_ids: list[str] = [],
+    conv_parallel_ids: list[str] = [],
+    checkpoint_names: list[tuple[str, str]] = [],
+    device=None,
+) -> torch.nn.Module:
+    """The model with the modules the expressions name sharded (convert_to_sharded_module) and every parameter
+    read from the checkpoint: of a sharded module the block it holds (shard_of), of any other the whole tensor,
+    in the parameter's dtype.
+
+    model_name_or_path: a folder holding the checkpoint, or a Hugging Face repository, which is downloaded.
+    checkpoint_names: (expression, replacement) pairs that turn a parameter's name in the model into its name in
+        the checkpoint (re.sub, in order); none: the same name.
+    device: where the tensors go; None: the current CUDA device, or the CPU without one.
+
+    The model may be made on the meta device (MetaDeviceContext): its parameters are replaced by the ones read,
+    and its buffers, which the checkpoint does not hold, are kept and moved to the device. A parameter that two
+    modules share (tied) is read under its first name and set under the others."""
+    if path.isdir(model_name_or_path):
+        weight_location = model_name_or_path
+    else:
+        from huggingface_hub import snapshot_download
+        weight_location = snapshot_download(repo_id=model_name_or_path)
+    files = _weight_files(weight_location)
+    model = convert_to_sharded_module(
+        model,
+        embed_parallel_ids,
+        row_parallel_ids,
+        col_parallel_ids,
+        seq_parallel_ids,
+        conv_parallel_ids,
+    )
+    if device is None:
+        device = (torch.device("cuda", torch.cuda.current_device())
+                  if torch.cuda.is_available() else torch.device("cpu"))
+
+    state_dict, first_name, tied = {}, {}, []
+    for module_name, module in model.named_modules():
+        for attr, param in module.named_parameters(recurse=False):
+            name = f"{module_name}.{attr}" if module_name else attr
+            if id(param) in first_name:
+                tied.append((module, attr, first_name[id(param)]))
+                continue
+            first_name[id(param)] = name
+            key = _checkpoint_name(name, checkpoint_names)
+            if key not in files:
+                raise KeyError(f"{name}: the checkpoint at {weight_location} has no tensor {key!r} "
+                               "(checkpoint_names maps the model's names to the checkpoint's)")
+            task = Task(
+                target=_load_single_tensor_shareded,
+                kwargs={
+                    "name": key,
+                    "path": files[key],
+                    "index": module.shard_of(attr) if isinstance(module, SHARDED_MODULES) else None,
+                    "dtype": param.dtype,
+                    "device": device,
+                }
+            )
+            task.start()  # a Task runs once started; join waits for it
+            state_dict[name] = task
+    for k, v in state_dict.items():
+        state_dict[k] = v.join()
+    # Not strict: the tied names and the buffers are not in state_dict.
+    model.load_state_dict(state_dict, strict=False, assign=True)
+    parameters = dict(model.named_parameters())
+    for module, attr, name in tied:
+        setattr(module, attr, parameters[name])
+    unread = [n for n, p in model.named_parameters(remove_duplicate=False) if p.is_meta]
+    if unread:
+        raise RuntimeError(f"parameters left on the meta device, not read: {unread}")
+    return model.to(device)
 
 
 def load_transformers_as_sharded_module(
-    model,
     model_name_or_path: str,
-    parallel_info: TensorParallelInfo,
-    device_info: MultiprocessDeviceInfo,
-    tp_depth: int = 1,
+    embed_parallel_ids: list[str] = [],
+    row_parallel_ids: list[str] = [],
+    col_parallel_ids: list[str] = [],
+    seq_parallel_ids: list[str] = [],
+    conv_parallel_ids: list[str] = [],
+    checkpoint_names: list[tuple[str, str]] = [],
+    device=None,
     **kwargs,
 ) -> torch.nn.Module:
-    from huggingface_hub import snapshot_download
-    weight_location = snapshot_download(repo_id=model_name_or_path)
-    state_dict = {}
-    metadata = json.load(
-        open(f"{path.join(weight_location, 'model.safetensors.index.json')}")
+    """The transformers model of `model_name_or_path` (AutoConfig.from_pretrained with **kwargs, then
+    AutoModel.from_config), made on the meta device and loaded sharded (load_as_sharded_module)."""
+    from transformers import AutoConfig, AutoModel
+    config = AutoConfig.from_pretrained(model_name_or_path, **kwargs)
+    with MetaDeviceContext():
+        model = AutoModel.from_config(config)
+    return load_as_sharded_module(
+        model,
+        model_name_or_path,
+        embed_parallel_ids,
+        row_parallel_ids,
+        col_parallel_ids,
+        seq_parallel_ids,
+        conv_parallel_ids,
+        checkpoint_names=checkpoint_names,
+        device=device,
     )
-    model = convert_to_sharded_module(model, parallel_info)
-    num_shard = tp_depth
-    pos_shard = device_info.local_rank % tp_depth
-    device_id = device_info.local_rank
-
-    for name, param in model.named_parameters():
-        mode = 0
-        if _check_regex_match(name, parallel_info.embed_parallel_ids):
-            mode = 3
-        elif _check_regex_match(name, parallel_info.row_parallel_ids):
-            mode = 1
-        elif _check_regex_match(name, parallel_info.col_parallel_ids):
-            mode = 2
-        weight_filename = metadata["weight_map"][name]
-        if weight_filename is None:
-            print(f"Weight file not found for {name} in metadata")
-            continue
-        state_dict[name] = Task(
-            target=_load_single_tensor_shareded,
-            kwargs={
-                "name": name,
-                "path": f"{weight_location}/{weight_filename}",
-                "mode": mode,
-                "num_shard": num_shard,
-                "pos_shard": pos_shard,
-                "device_id": device_id,
-                "dtype": param.dtype,
-            }
-        )
-    for k, v in state_dict.items():
-        if v is None:
-            print(
-                f"Tensor for {k} is None, which may cause error when loading.")
-        state_dict[k] = v.join()
-    model.load_state_dict(state_dict, assign=True)
-    return model
