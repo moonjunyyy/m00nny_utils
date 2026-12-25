@@ -7,6 +7,7 @@
 #include "distance/distance.h"
 #include "algorithm/algorithm.h"
 #include "safetensor/safetensor.h"
+#include "quant/quant.h"
 
 static PyMethodDef M00NNY_Utils_Methods[] = {
     {"pairwise_distance",       (PyCFunction)dist_pairwise_distance,       METH_VARARGS | METH_KEYWORDS, "Computes the pairwise distance between two tensors."},
@@ -34,5 +35,6 @@ static const struct
     {"algorithm", PyInit_algorithm},
     {"linalg",    PyInit_linalg},
     {"safetensor", PyInit_safetensor},
+    {"quant",     PyInit_quant},
 };
 #endif // LIBM00NNY_H
