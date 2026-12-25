@@ -7,6 +7,10 @@ calls outside autograd, as under inference_mode). The kernel hands the call to t
 op — a thread-local stack that CallSite pushes for the length of a module's call — or, with none, to the op's own
 composite kernel (OpOverload.decompose). The ops either runs are dispatched as usual, so autograd records what a
 rule adds, and every backend sees the same rule.
+
+aten::scaled_dot_product_attention has its kernel in C++ (the native m00nny_utils.dispatch, csrc/dispatch): a call
+with no rule active on its thread goes to the composite without leaving C++, so the registration costs the calls no
+site is on nothing that Python would. Without the native build it takes the Python kernel below.
 """
 import re
 import threading
@@ -33,6 +37,29 @@ def resolve(key):
     return getattr(getattr(getattr(torch.ops, ns), name), overload or "default")
 
 
+SDPA = torch.ops.aten.scaled_dot_product_attention.default
+
+
+def _native():
+    # the native dispatch module (absent: LIBM00NNY_SKIP_NATIVE, or a library built without it)
+    try:
+        from ... import dispatch
+    except ImportError:
+        return None
+    return dispatch if hasattr(dispatch, "install") else None
+
+
+def _native_handler(*args):
+    # a call the C++ kernel hands over (a rule is active on this thread): the innermost frame's rule answers it
+    native = _native()
+    for frame in reversed(getattr(_LOCAL, "stack", ())):
+        rule = frame.rules.get(SDPA)
+        if rule is not None:
+            frame.fired[SDPA] += 1
+            return rule(native.sdpa, *args)
+    return native.sdpa(*args)
+
+
 def _kernel(op):
     def kernel(*args, **kwargs):
         for frame in reversed(getattr(_LOCAL, "stack", ())):
@@ -48,6 +75,13 @@ def register(op, device_type: str = "cpu"):
     """The op's kernel at the Autograd key of `device_type` (and once at CompositeExplicitAutograd)."""
     global _LIB
     keys = _KEYS.setdefault(op, set())
+    native = _native() if op is SDPA else None
+    if native is not None:
+        if not native.installed():
+            native.set_handler(_native_handler)
+            native.install()
+        keys.add("native")
+        return
     backend = torch._C._dispatch_key_for_device(device_type)
     wanted = [f"Autograd{backend}"] + ([] if keys else ["CompositeExplicitAutograd"])
     if all(k in keys for k in wanted):
@@ -68,12 +102,17 @@ class Frame:
 
     def __init__(self, rules):
         self.rules, self.fired = rules, Counter()
+        self.native = _native() if any("native" in _KEYS.get(op, ()) for op in rules) else None
 
     def __enter__(self):
         if not hasattr(_LOCAL, "stack"):
             _LOCAL.stack = []
         _LOCAL.stack.append(self)
+        if self.native is not None:
+            self.native.enter()
         return self
 
     def __exit__(self, *exc):
+        if self.native is not None:
+            self.native.exit_()
         _LOCAL.stack.remove(self)
