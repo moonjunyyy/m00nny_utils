@@ -67,6 +67,14 @@ def convert_to_sharded_module(
     )
 
 
+def _check_replaceable(name: str, module: torch.nn.Module, base: type) -> None:
+    # The sharded module stands in for `base` itself. A subclass with a forward of its own (Gemma 4's scaled
+    # embedding multiplies after the lookup) would lose it: refused, rather than giving another output.
+    if type(module).forward is not base.forward:
+        raise TypeError(f"{name}: {type(module).__name__} has a forward of its own; replacing it by the sharded "
+                        f"{base.__name__} would drop it")
+
+
 def _convert_to_sharded_module_recursive(
     model: torch.nn.Module,
     embed_parallel_ids: list[str] = [],
@@ -83,6 +91,7 @@ def _convert_to_sharded_module_recursive(
                 for _expression in embed_parallel_ids) and
             isinstance(module, torch.nn.Embedding)
         ):
+            _check_replaceable(module_name, module, torch.nn.Embedding)
             _set_module(
                 module_name,
                 model,
@@ -93,6 +102,7 @@ def _convert_to_sharded_module_recursive(
                 for _expression in row_parallel_ids) and
             isinstance(module, torch.nn.Linear)
         ):
+            _check_replaceable(module_name, module, torch.nn.Linear)
             _set_module(
                 module_name,
                 model,
@@ -103,6 +113,7 @@ def _convert_to_sharded_module_recursive(
                 for _expression in col_parallel_ids) and
             isinstance(module, torch.nn.Linear)
         ):
+            _check_replaceable(module_name, module, torch.nn.Linear)
             _set_module(
                 module_name,
                 model,
@@ -113,6 +124,7 @@ def _convert_to_sharded_module_recursive(
                 for _expression in conv_parallel_ids) and
             isinstance(module, torch.nn.Conv1d)
         ):
+            _check_replaceable(module_name, module, torch.nn.Conv1d)
             _set_module(
                 module_name,
                 model,
@@ -123,6 +135,7 @@ def _convert_to_sharded_module_recursive(
                 for _expression in conv_parallel_ids) and
             isinstance(module, torch.nn.Conv2d)
         ):
+            _check_replaceable(module_name, module, torch.nn.Conv2d)
             _set_module(
                 module_name,
                 model,
