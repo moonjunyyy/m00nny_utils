@@ -14,7 +14,8 @@ as position_ids). A request feeding more than one token (its prefill) is served 
 
 The model is a module whose forward takes input_ids, position_ids and a transformers Cache back and returns
 logits (a transformers causal LM: the keyword is `cache`, or `past_key_values` in older versions; logits_to_keep
-is used when the forward has it), with scaled_dot_product_attention as its attention. The device and the sizes
+is used when the forward has it). Its attention function is replaced (attention.py); a model that computes
+attention otherwise than through it, or scaled_dot_product_attention, is not batched. The device and the sizes
 come from the KVStore and the model; build() plans the device's bytes between the weights (plan_offload) and the
 caches.
 """
@@ -123,10 +124,9 @@ class Engine:
         self.prefill_chunk = prefill_chunk
         self.max_batch = max_batch
         self._cache_kw, self._keep = _forward_keywords(model)
-        config = getattr(model, "config", None)
-        if config is not None and getattr(config, "_attn_implementation", "sdpa") != "sdpa" \
-                and hasattr(model, "set_attn_implementation"):
-            model.set_attn_implementation("sdpa")  # the MetaTensors are computed by scaled_dot_product_attention
+        # the attention is the one function replaced (attention.py): the q·k·v product of the rows at once
+        from .attention import use as use_meta_attention
+        self.meta_attention = use_meta_attention(model)
         self._windows = MetaCache.for_model(model).windows
         self._batch: list = []          # the decoding requests whose sessions are in _batch_cache, in its rows
         self._batch_sessions: list = []
