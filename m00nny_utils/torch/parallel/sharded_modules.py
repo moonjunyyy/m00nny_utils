@@ -86,6 +86,12 @@ def all_gather(
         return (input,)
 
 
+def _part(shard: int, rank: int, size: int) -> slice:
+    # The indices [shard * rank, shard * (rank + 1)) of a dimension of `size`, cut at its end: the part a rank
+    # holds, as the module's own slicing of the full tensor gives it (the last parts may be shorter, or empty).
+    return slice(min(shard * rank, size), min(shard * (rank + 1), size))
+
+
 class ShardedEmbedding(torch.nn.Module):
     def __init__(self, embedding: torch.nn.Embedding):
         super().__init__()
@@ -114,18 +120,33 @@ class ShardedEmbedding(torch.nn.Module):
         self.weight = torch.nn.Parameter(
             embedding.weight[self.min_vocab_num: self.max_vocab_num]
         )
+        # padding_idx is a row of the whole table (nn.Embedding keeps it non-negative); in this part it is that
+        # row less the part's first, or no row of the part.
+        self.local_padding_idx = None
+        if self.padding_idx is not None and self.min_vocab_num <= self.padding_idx < self.max_vocab_num:
+            self.local_padding_idx = self.padding_idx - self.min_vocab_num
+
+    def shard_of(self, name: str):
+        """The block of the full tensor `name` that this part holds: the rows of its vocabulary (None: the whole)."""
+        if self.shard_vocab_size is None:
+            return None
+        return slice(self.min_vocab_num, self.max_vocab_num)
 
     def forward(self, input):
         in_range = (input >= self.min_vocab_num) & (input < self.max_vocab_num)
         input = (input - self.min_vocab_num).masked_fill(in_range.logical_not(), 0)
-        output = torch.nn.functional.embedding(
-            input,
-            self.weight,
-            self.padding_idx,
-            self.max_norm,
-            self.norm_type,
-            self.scale_grad_by_freq,
-        )
+        if self.weight.shape[0] == 0:
+            # an empty part (more parts than shares of the vocabulary): it adds nothing to the sum
+            output = self.weight.new_zeros(*input.shape, self.embedding_dim)
+        else:
+            output = torch.nn.functional.embedding(
+                input,
+                self.weight,
+                self.local_padding_idx,
+                self.max_norm,
+                self.norm_type,
+                self.scale_grad_by_freq,
+            )
         output = output.masked_fill(in_range.logical_not().unsqueeze(-1), 0)
         if self.shard_vocab_size is not None:
             all_reduce(output, op=dist.ReduceOp.SUM)
@@ -190,9 +211,19 @@ class ShardedLinear(torch.nn.Module):
                 if self.bias is not None:
                     self.bias = torch.nn.Parameter(linear.bias)
         else:
+            self.shard_in_features = None
+            self.shard_out_features = None
             self.weight = torch.nn.Parameter(linear.weight)
-            if self.bias:
+            if self.bias is not None:
                 self.bias = torch.nn.Parameter(linear.bias)
+
+    def shard_of(self, name: str):
+        """The block of the full tensor `name` ("weight" or "bias") that this part holds; None: the whole."""
+        if self.shard_out_features is not None:  # rows of the weight, and of the bias
+            return _part(self.shard_out_features, self.rank, self.out_features)
+        if self.shard_in_features is not None and name == "weight":  # columns of the weight; the bias is whole
+            return (slice(None), _part(self.shard_in_features, self.rank, self.in_features))
+        return None
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         if self.shard_in_features is not None:
@@ -202,9 +233,13 @@ class ShardedLinear(torch.nn.Module):
                 * self.rank: self.shard_in_features
                 * (self.rank + 1),
             ]
-        output = torch.nn.functional.linear(input, self.weight, self.bias)
-        if self.shard_in_features is not None:
+            # Each part gives its share of the products; the bias is added once, to their sum.
+            output = torch.nn.functional.linear(input, self.weight)
             all_reduce(output, op=dist.ReduceOp.SUM)
+            if self.bias is not None:
+                output = output + self.bias
+            return output
+        output = torch.nn.functional.linear(input, self.weight, self.bias)
         if self.shard_out_features is not None:
             output = torch.cat(all_gather(output), dim=-1)
         return output
@@ -238,6 +273,9 @@ class ShardedConv1D(torch.nn.Module):
                 in both row and column parallel ways,
                 but there is small benefit to shard Conv1D in row parallel way.
                 Therefore, this argument is ignored.
+
+        The input channels are split (dimension 1 of the weight, [out, in, k]): each part convolves its channels,
+        and the parts' outputs are summed. That needs groups == 1.
         """
         self.in_channels = conv1d.in_channels
         self.out_channels = conv1d.out_channels
@@ -257,6 +295,9 @@ class ShardedConv1D(torch.nn.Module):
                     "Sharding Conv1D in row parallel way is not recommended. "
                     "The argument 'row_parallel' is ignored."
                 )
+            if self.groups != 1:
+                raise ValueError(f"Sharding Conv1D splits its input channels, which needs groups == 1 "
+                                 f"(this one has groups == {self.groups})")
             self.shard_in_channels = self.in_channels // self.world_size + int(
                 self.in_channels % self.world_size != 0
             )
@@ -264,20 +305,50 @@ class ShardedConv1D(torch.nn.Module):
             self.weight = torch.nn.Parameter(
                 conv1d.weight[
                     :,
-                    :,
                     self.shard_in_channels
                     * self.rank: self.shard_in_channels
                     * (self.rank + 1),
                 ]
             )
-            if self.bias:
+            if self.bias is not None:
                 self.bias = torch.nn.Parameter(conv1d.bias)
         else:
+            self.shard_in_channels = None
+            self.shard_out_channels = None
             self.weight = torch.nn.Parameter(conv1d.weight)
-            if self.bias:
+            if self.bias is not None:
                 self.bias = torch.nn.Parameter(conv1d.bias)
 
+    def shard_of(self, name: str):
+        """The block of the full tensor `name` that this part holds: its input channels of the weight; the bias
+        is whole (None: the whole)."""
+        if self.shard_in_channels is not None and name == "weight":
+            return (slice(None), _part(self.shard_in_channels, self.rank, self.in_channels))
+        return None
+
     def forward(self, input: torch.Tensor) -> torch.Tensor:
+        if self.shard_in_channels is not None:
+            # the channel dimension is the second from the end, with a batch or without
+            input = input[
+                ...,
+                self.shard_in_channels
+                * self.rank: self.shard_in_channels
+                * (self.rank + 1),
+                :,
+            ]
+            weight = self.weight
+            if weight.shape[1] == 0:
+                # an empty part (more parts than shares of the channels): one channel of zeros, so that it adds
+                # zeros of the output's shape to the sum
+                input = input.new_zeros(*input.shape[:-2], 1, input.shape[-1])
+                weight = weight.new_zeros(weight.shape[0], 1, *weight.shape[2:])
+            output = torch.nn.functional.conv1d(
+                input, weight, None, self.stride, self.padding, self.dilation, self.groups,
+            )
+            all_reduce(output, op=dist.ReduceOp.SUM)
+            if self.bias is not None:
+                output = output + self.bias.view(-1, 1)
+            return output
         output = torch.nn.functional.conv1d(
             input,
             self.weight,
@@ -306,6 +377,9 @@ class ShardedConv2D(torch.nn.Module):
                 in both row and column parallel ways,
                 but there is small benefit to shard Conv2D in row parallel way.
                 Therefore, this argument is ignored.
+
+        The input channels are split (dimension 1 of the weight, [out, in, kh, kw]): each part convolves its
+        channels, and the parts' outputs are summed. That needs groups == 1.
         """
         self.in_channels = conv2d.in_channels
         self.out_channels = conv2d.out_channels
@@ -325,6 +399,9 @@ class ShardedConv2D(torch.nn.Module):
                     "Sharding Conv2D in row parallel way is not recommended. "
                     "The argument 'row_parallel' is ignored."
                 )
+            if self.groups != 1:
+                raise ValueError(f"Sharding Conv2D splits its input channels, which needs groups == 1 "
+                                 f"(this one has groups == {self.groups})")
             self.shard_in_channels = self.in_channels // self.world_size + int(
                 self.in_channels % self.world_size != 0
             )
@@ -332,21 +409,51 @@ class ShardedConv2D(torch.nn.Module):
             self.weight = torch.nn.Parameter(
                 conv2d.weight[
                     :,
-                    :,
-                    :,
                     self.shard_in_channels
                     * self.rank: self.shard_in_channels
                     * (self.rank + 1),
                 ]
             )
-            if self.bias:
+            if self.bias is not None:
                 self.bias = torch.nn.Parameter(conv2d.bias)
         else:
+            self.shard_in_channels = None
+            self.shard_out_channels = None
             self.weight = torch.nn.Parameter(conv2d.weight)
-            if self.bias:
+            if self.bias is not None:
                 self.bias = torch.nn.Parameter(conv2d.bias)
 
+    def shard_of(self, name: str):
+        """The block of the full tensor `name` that this part holds: its input channels of the weight; the bias
+        is whole (None: the whole)."""
+        if self.shard_in_channels is not None and name == "weight":
+            return (slice(None), _part(self.shard_in_channels, self.rank, self.in_channels))
+        return None
+
     def forward(self, input: torch.Tensor) -> torch.Tensor:
+        if self.shard_in_channels is not None:
+            # the channel dimension is the third from the end, with a batch or without
+            input = input[
+                ...,
+                self.shard_in_channels
+                * self.rank: self.shard_in_channels
+                * (self.rank + 1),
+                :,
+                :,
+            ]
+            weight = self.weight
+            if weight.shape[1] == 0:
+                # an empty part (more parts than shares of the channels): one channel of zeros, so that it adds
+                # zeros of the output's shape to the sum
+                input = input.new_zeros(*input.shape[:-3], 1, *input.shape[-2:])
+                weight = weight.new_zeros(weight.shape[0], 1, *weight.shape[2:])
+            output = torch.nn.functional.conv2d(
+                input, weight, None, self.stride, self.padding, self.dilation, self.groups,
+            )
+            all_reduce(output, op=dist.ReduceOp.SUM)
+            if self.bias is not None:
+                output = output + self.bias.view(-1, 1, 1)
+            return output
         output = torch.nn.functional.conv2d(
             input,
             self.weight,
