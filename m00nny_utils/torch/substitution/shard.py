@@ -89,7 +89,7 @@ class Shard(Representation):
         local = func(*tree_map(lambda x: x.local if isinstance(x, Shard) else x, args),
                      **tree_map(lambda x: x.local if isinstance(x, Shard) else x, kwargs))
         if func._schema.is_mutable:
-            return args[0]  # in place: the Shard written into
+            return None if local is None else args[0]  # in place: the Shard written into (a _foreach_ op: nothing)
         return tree_map(lambda t: Shard(t, first.shape, first.axis, first.rank, first.world)
                         if isinstance(t, torch.Tensor) else t, local)
 

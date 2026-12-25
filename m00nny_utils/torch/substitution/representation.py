@@ -15,9 +15,10 @@ Three levels, in the order a call meets them:
    a representation that way is refused (the write would land in a temporary).
 
 The representations: Shard (shard.py: one part of one axis among the ranks), Int4 (int4.py: 4-bit codes in groups),
-Delta (delta.py: a tensor plus an adapter's change). A representation whose value differs from the parameter it
-stands on (Delta) is made dense above autograd when a function has no rule for it, so that the gradient of what it
-adds still flows; the others go down to __torch_dispatch__.
+Delta (delta.py: a tensor plus an adapter's change), Offload (offload.py: kept in host memory, brought to the device
+that computes). Some are replaced above autograd when a function has no rule for them (_above): one whose value
+differs from the parameter it stands on (Delta) by its dense tensor, so that the gradient of what it adds still
+flows; an Offload by its form on the device it computes on. The others go down to __torch_dispatch__.
 """
 import torch
 import torch.distributed as dist
@@ -61,7 +62,15 @@ class Representation(torch.Tensor):
     _inner: tuple = ()
     _fields: tuple = ()
     _rules: dict = {}
-    _dense_above: bool = False
+    _above: bool = False  # replaced above autograd (by seen_above()) in a function without a rule
+
+    def seen_above(self) -> torch.Tensor:
+        """What a function without a rule sees in its place, when _above: its dense tensor."""
+        return self.dense()
+
+    def _above_for(self, func, args, kwargs) -> bool:
+        """Whether `func` (called with args, kwargs) sees seen_above() (when _above); otherwise it goes down."""
+        return True
 
     @staticmethod
     def _wrap(cls, shape, dtype, device, requires_grad):
@@ -97,14 +106,23 @@ class Representation(torch.Tensor):
                 rule = type(x)._rules.get(func)
                 if rule is not None:
                     return rule(*args, **kwargs)
-        if not _is_metadata(func) and any(isinstance(x, Representation) and x._dense_above
-                                          for x in tree_flatten((args, kwargs))[0]):
-            # no rule for a value-changing representation: the function sees its dense tensor, computed here (above
-            # autograd), so that the gradient of what the representation adds flows
-            above = lambda x: x.dense() if isinstance(x, Representation) and x._dense_above else x  # noqa: E731
+        replaced = lambda x: (isinstance(x, Representation) and x._above  # noqa: E731
+                              and x._above_for(func, args, kwargs))
+        if not _is_metadata(func) and any(replaced(x) for x in tree_flatten((args, kwargs))[0]):
+            # no rule: the function sees what the representation is replaced by, computed here (above autograd) —
+            # a value-changing one's dense tensor, so that the gradient of what it adds flows; an offloaded one's
+            # form on its device
+            above = lambda x: x.seen_above() if replaced(x) else x  # noqa: E731
             return func(*tree_map(above, args), **tree_map(above, kwargs))
         with torch._C.DisableTorchFunctionSubclass():
-            return func(*args, **kwargs)
+            out = func(*args, **kwargs)
+            if (func is torch.Tensor.to and args and out is args[0]
+                    and not (torch.is_grad_enabled() and out.requires_grad)):
+                # to() with nothing to change gives the tensor itself. Module._apply swaps a representation with
+                # what to() gave (a parameter's grad too), and a tensor is not swapped with itself: outside
+                # autograd it gets a new representation of the same inner tensors (a view would hold the first)
+                out = out._rebuild({n: getattr(out, n) for n in out._inner})
+            return out
 
     @classmethod
     def __torch_dispatch__(cls, func, types, args=(), kwargs=None):

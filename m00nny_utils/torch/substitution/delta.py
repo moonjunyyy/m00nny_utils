@@ -15,7 +15,7 @@ from .representation import Representation, _dense
 class Delta(Representation):
     _inner = ("base",)
     _fields = ("owner",)
-    _dense_above = True
+    _above = True
 
     def __new__(cls, base, owner, requires_grad=False):
         t = Representation._wrap(cls, base.shape, base.dtype, base.device, False)
