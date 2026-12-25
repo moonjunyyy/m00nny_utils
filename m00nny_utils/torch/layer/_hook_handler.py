@@ -19,10 +19,17 @@ class _MetaPEFTHandler(nn.Module):
         self,
         module: _Module,
         *args,
+        own: bool = True,
         **kwargs,
     ):
         super().__init__()
-        self.module = module
+        # own: the module is this handler's submodule (a handler that wraps a model saves it with itself);
+        # not owned, it is only referred to — a handler kept as a submodule of the module it adapts (lora's
+        # apply_lora) would otherwise make a cycle in the module tree.
+        if own:
+            self.module = module
+        else:
+            object.__setattr__(self, "module", module)
         self._enabled = True
 
     def enable(self): pass

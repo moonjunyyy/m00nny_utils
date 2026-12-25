@@ -6,6 +6,7 @@ from torch import Tensor
 from typing import Union, List, Callable, TypeVar
 from re import Pattern
 from ._hook_handler import _MetaPEFTHandler
+from ..substitution import CallSite
 # import torch.distributed as dist
 
 _RegEx = Union[str, Pattern, List[Union[str, Pattern]]]
@@ -44,37 +45,19 @@ class _LayerPromptTuning(_MetaPEFTHandler):
                 self.attn_module = _module
                 break
 
-        self.in_proj_weight = None
-        self.in_proj_bias = None
-        self.q_proj_weight = None
-        self.q_proj_bias = None
-        self.k_proj_weight = None
-        self.k_proj_bias = None
-        self.v_proj_weight = None
-        self.v_proj_bias = None
-
-        for _name, _param in self.attn_module.named_parameters():
-            if re.match(r'.*(qkv|in_proj).weight', _name):
-                self.in_proj_weight = _param
-                self._get_qkv = self._single_linear_get_qkv
-            elif re.match(r'.*(qkv|in_proj).bias', _name):
-                self.in_proj_bias = _param
-            elif re.match(r'.*q_proj.weight', _name):
-                self.q_proj_weight = _param
-                self._get_qkv = self._multiple_linear_get_qkv
-            elif re.match(r'.*q_proj.bias', _name):
-                self.q_proj_bias = _param
-            elif re.match(r'.*k_proj.weight', _name):
-                self.k_proj_weight = _param
-                self._get_qkv = self._multiple_linear_get_qkv
-            elif re.match(r'.*k_proj.bias', _name):
-                self.k_proj_bias = _param
-            elif re.match(r'.*v_proj.weight', _name):
-                self.v_proj_weight = _param
-                self._get_qkv = self._multiple_linear_get_qkv
-            elif re.match(r'.*v_proj.bias', _name):
-                self.v_proj_bias = _param
-        self._original_forward = self.attn_module.forward
+        # The attention is reached through its own call: its forward runs, and what it calls is answered
+        # here — F.scaled_dot_product_attention (timm, transformers ...) or, for an nn.MultiheadAttention,
+        # F.multi_head_attention_forward — with the prompt's halves before its keys and its values.
+        self._call_input = None
+        _prefix = prompt_fn == 'prefix'
+        self._site = CallSite(
+            self.attn_module,
+            functions={F.scaled_dot_product_attention: self._sdpa_rule,
+                       F.multi_head_attention_forward: self._mha_rule} if _prefix else None,
+            inputs=self._input_rule,
+            required=(F.scaled_dot_product_attention, F.multi_head_attention_forward) if _prefix else (),
+            due=lambda: self.query_embed is not None,
+        )
 
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -104,11 +87,11 @@ class _LayerPromptTuning(_MetaPEFTHandler):
 
     def enable(self):
         self._enabled = True
-        self.attn_module.forward = self._prompt_forward
+        self._site.attach()
 
     def disable(self):
         self._enabled = False
-        self.attn_module.forward = self._original_forward
+        self._site.detach()
 
     @property
     def task_id(self):
@@ -139,30 +122,87 @@ class _LayerPromptTuning(_MetaPEFTHandler):
     def similarity(self, value):
         self._similarity = value
 
-    def _prompt_forward(self, _input, *args, **kwargs):
-        if self.query_embed is not None and self.prompt_fn == 'prompt':
-            selected_prompts = self._prompt_selection(_input)
-            _input = torch.cat((_input, selected_prompts), dim=1)
+    # A prompt is used by one call, then the query is taken (a layer whose query stays sets this False).
+    _consume_query = True
+
+    def _input_rule(self, args, kwargs):
+        # The attention's input (batch, tokens, dim) is what the prompt selection reads; prompt_fn 'prompt' puts
+        # the prompts after its tokens (in every argument that is that same tensor: query, key and value of a
+        # self-attention).
+        self._call_input = args[0] if args else None
+        if self.prompt_fn != 'prompt' or self.query_embed is None or self._call_input is None:
+            return None
+        _input = self._call_input
+        prompts = self._prompt_selection(_input)
+        if self._consume_query:
             self._query_embed = None
-        B, N, C = _input.shape
-        q, k, v = self._get_qkv(_input)
-        if self.query_embed is not None and self.prompt_fn == 'prefix':
-            selected_prompts = self._prompt_selection(_input)
-            _Pl = self.prompt_length // 2
-            pk = selected_prompts[:, :_Pl, :].reshape(
-                B, _Pl, self.num_heads, -1).permute(0, 2, 1, 3)
-            pv = selected_prompts[:, _Pl:, :].reshape(
-                B, _Pl, self.num_heads, -1).permute(0, 2, 1, 3)
-            k = torch.cat((pk, k), dim=2)
-            v = torch.cat((pv, v), dim=2)
+        _new = torch.cat((_input, prompts.to(_input.dtype)), dim=1)
+        return tuple(_new if a is _input else a for a in args), kwargs
+
+    def _prefix(self, like):
+        # The prompt's halves as keys and values (batch, heads, length, head_dim) of the heads `like` has.
+        _input = self._call_input
+        selected = self._prompt_selection(_input)
+        B, H, D = _input.shape[0], like.shape[-3], like.shape[-1]
+        _Pl = self.prompt_length // 2
+        pk = selected[:, :_Pl, :].reshape(B, -1, H, D).permute(0, 2, 1, 3)
+        pv = selected[:, _Pl:, :].reshape(B, -1, H, D).permute(0, 2, 1, 3)
+        if self._consume_query:
             self._query_embed = None
-        x = F.scaled_dot_product_attention(
-            q, k, v,
-            is_causal=False,
-        )
-        x = x.transpose(1, 2).reshape(B, N, C)
-        x = self.attn_module.out_proj(x)
-        return x, None
+        return pk.to(like.dtype), pv.to(like.dtype)
+
+    @staticmethod
+    def _pad_mask(mask, length, dim=-1):
+        # a mask over the keys with `length` prompt keys before them, every one attended
+        if mask is None:
+            return None
+        shape = list(mask.shape)
+        shape[dim] = length
+        fill = torch.zeros(shape, dtype=mask.dtype, device=mask.device)  # False / 0.: not masked
+        return torch.cat((fill, mask), dim=dim)
+
+    def _sdpa_rule(self, func, query, key, value, attn_mask=None, *args, **kwargs):
+        if self.query_embed is None:
+            return func(query, key, value, attn_mask, *args, **kwargs)
+        if kwargs.get('is_causal') or (len(args) > 1 and args[1]):
+            raise NotImplementedError("prefix prompts before causal attention")
+        pk, pv = self._prefix(key)
+        key = torch.cat((pk, key), dim=-2)
+        value = torch.cat((pv, value), dim=-2)
+        return func(query, key, value, self._pad_mask(attn_mask, pk.shape[-2]), *args, **kwargs)
+
+    def _mha_rule(self, func, query, key, value, embed_dim_to_check, num_heads, in_proj_weight, in_proj_bias,
+                  bias_k, bias_v, add_zero_attn, dropout_p, out_proj_weight, out_proj_bias, training=True,
+                  key_padding_mask=None, need_weights=True, attn_mask=None, use_separate_proj_weight=False,
+                  q_proj_weight=None, k_proj_weight=None, v_proj_weight=None, static_k=None, static_v=None,
+                  average_attn_weights=True, is_causal=False):
+        # nn.MultiheadAttention's own function, given its keys and values (static_k / static_v): the keys and
+        # values of its inputs, projected as it projects them, after the prompt's.
+        rest = dict(training=training, key_padding_mask=key_padding_mask, need_weights=need_weights,
+                    attn_mask=attn_mask, use_separate_proj_weight=use_separate_proj_weight,
+                    q_proj_weight=q_proj_weight, k_proj_weight=k_proj_weight, v_proj_weight=v_proj_weight,
+                    static_k=static_k, static_v=static_v, average_attn_weights=average_attn_weights,
+                    is_causal=is_causal)
+        head = (query, key, value, embed_dim_to_check, num_heads, in_proj_weight, in_proj_bias, bias_k, bias_v,
+                add_zero_attn, dropout_p, out_proj_weight, out_proj_bias)
+        if self.query_embed is None:
+            return func(*head, **rest)
+        if bias_k is not None or add_zero_attn or static_k is not None or is_causal:
+            raise NotImplementedError("prefix prompts with bias_k, add_zero_attn, static keys or a causal mask")
+        E = embed_dim_to_check
+        w_k, w_v = ((k_proj_weight, v_proj_weight) if use_separate_proj_weight
+                    else (in_proj_weight[E:2 * E], in_proj_weight[2 * E:]))
+        b_k, b_v = (None, None) if in_proj_bias is None else (in_proj_bias[E:2 * E], in_proj_bias[2 * E:])
+        bsz, d = key.shape[1], E // num_heads   # (source, batch, E): the attention's own layout
+        k = F.linear(key, w_k, b_k).reshape(key.shape[0], bsz * num_heads, d).transpose(0, 1)
+        v = F.linear(value, w_v, b_v).reshape(value.shape[0], bsz * num_heads, d).transpose(0, 1)
+        pk, pv = self._prefix(k.reshape(bsz, num_heads, -1, d))
+        L = pk.shape[-2]
+        rest.update(static_k=torch.cat((pk.reshape(bsz * num_heads, L, d), k), dim=1),
+                    static_v=torch.cat((pv.reshape(bsz * num_heads, L, d), v), dim=1),
+                    key_padding_mask=self._pad_mask(key_padding_mask, L),
+                    attn_mask=self._pad_mask(attn_mask, L))
+        return func(*head, **rest)
 
     def _task_specific_selection(self, _input):
         B, N, C = _input.shape
@@ -203,34 +243,6 @@ class _LayerPromptTuning(_MetaPEFTHandler):
             return self._task_specific_selection(_input)
         else:
             return self._task_similarity_selection(_input)
-
-    def _multiple_linear_get_qkv(self, _input):
-        # q = self.q_proj(_input)
-        # k = self.k_proj(_input)
-        # v = self.v_proj(_input)
-        B, N, C = _input.shape
-        q = F.linear(_input, self.q_proj_weight, self.q_proj_bias)
-        k = F.linear(_input, self.k_proj_weight, self.k_proj_bias)
-        v = F.linear(_input, self.v_proj_weight, self.v_proj_bias)
-        q = q.reshape(B, N, self.num_heads, -1).permute(0, 2, 1, 3)
-        k = k.reshape(B, N, self.num_heads, -1).permute(0, 2, 1, 3)
-        v = v.reshape(B, N, self.num_heads, -1).permute(0, 2, 1, 3)
-        if self.same_key_value:
-            v = k
-        return q, k, v
-
-    def _single_linear_get_qkv(self, _input):
-        B, N, C = _input.shape
-        qkv = (
-            # self.in_proj(_input)
-            F.linear(_input, self.in_proj_weight, self.in_proj_bias)
-            .reshape(B, N, 3, self.num_heads, C // self.num_heads)
-            .permute(2, 0, 3, 1, 4)
-        )
-        q, k, v = qkv[0], qkv[1], qkv[2]
-        if self.same_key_value:
-            v = k
-        return q, k, v
 
 
 class _LayerRainbowPrompt(_LayerPromptTuning):
