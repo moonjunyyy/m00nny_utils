@@ -3,14 +3,15 @@ each row's facts — the position of every slot, the positions of the queries of
 the attention computed on it knows which keys each query sees.
 
 The shape is the padded one (B, ..., C, D): dimension 0 the rows, dimension -2 the slots. A slot of position -1
-holds nothing. What a model does to keys between its cache and its attention (repeat or reshape the heads, make
+holds nothing; a slot of position PROMPT (-2) is seen by every query, whatever its position and the window (a
+prompt's keys: they have no position). What a model does to keys between its cache and its attention (repeat or reshape the heads, make
 them contiguous, cast them) keeps the rows and the slots: those ops are computed on the padded tensor and the
 facts go along. Anything else (a product over the slots, a transpose) would mix padding into the result, so it is
 refused rather than computed on the padding.
 
 scaled_dot_product_attention with MetaTensor keys and values computes all the rows at once, with the mask their
-positions give: a query at position p sees the slots of positions 0 <= k <= p (and k > p - window). The model's
-own mask, made for rows of one length, is not used.
+positions give: a query at position p sees the slots of positions 0 <= k <= p (and k > p - window), and every
+slot of position PROMPT. The model's own mask, made for rows of one length, is not used.
 """
 import torch
 import torch.nn.functional as F
@@ -18,10 +19,14 @@ from torch.utils._pytree import tree_flatten, tree_map
 
 from .representation import Representation, aten
 
+# The position of a slot every query sees (a prompt's): no position, no window.
+PROMPT = -2
+
 
 class MetaTensor(Representation):
-    """`padded` (B, ..., C, D) with `positions` (B, C) the position of each slot (-1: empty), `queries` (B, T) the
-    positions of the queries of this call, `window` the attention window (None: all earlier positions)."""
+    """`padded` (B, ..., C, D) with `positions` (B, C) the position of each slot (-1: empty, PROMPT: seen by every
+    query), `queries` (B, T) the positions of the queries of this call, `window` the attention window (None: all
+    earlier positions)."""
 
     _inner = ("padded", "positions", "queries")
     _fields = ("window",)
@@ -57,6 +62,7 @@ class MetaTensor(Representation):
         seen = (k >= 0) & (k <= q[:, :, None])
         if self.window is not None:
             seen &= k > q[:, :, None] - self.window
+        seen |= k == PROMPT
         return seen[:, None]
 
     def __repr__(self, *, tensor_contents=None):
