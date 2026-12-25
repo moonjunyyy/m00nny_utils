@@ -6,13 +6,15 @@ hook that runs even when the forward raises:
    as Delta), or None to leave it; it shadows the registered parameter through the module's __dict__, as an
    attribute does, and is taken away after the call.
  - functions: {function: rule}, rule(function, *args, **kwargs) answering each call of `function` the module's code
-   makes during its call (a TorchFunctionMode). A function torch itself handles as a whole (e.g.
+   makes during its call (a TorchFunctionMode); a key may instead be an expression the called function's name
+   must match (re.fullmatch). A function torch itself handles as a whole (e.g.
    F.multi_head_attention_forward) is seen as that call, not inside it, so the rules name the call the module makes.
  - inputs: (args, kwargs) -> (args, kwargs), the call's arguments changed before the forward runs.
  - required: functions of which at least one must have been answered in a call that returned and was due (due():
    whether this call has anything to change; default always); otherwise the call raises (a rule that never met
    its function would leave the output silently unchanged), naming what was called.
 """
+import re
 from collections import Counter
 
 import torch
@@ -23,14 +25,16 @@ class _Rules(TorchFunctionMode):
     def __init__(self, rules):
         super().__init__()
         self.rules, self.fired, self.seen = rules, Counter(), []
+        self.patterns = [(re.compile(k), k) for k in rules if isinstance(k, str)]
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
-        rule = self.rules.get(func)
-        if rule is not None:
-            self.fired[func] += 1
-            return rule(func, *args, **kwargs)
         name = getattr(func, "__name__", None)
+        key = func if func in self.rules else next(
+            (k for p, k in self.patterns if name and p.fullmatch(name)), None)
+        if key is not None:
+            self.fired[key] += 1
+            return self.rules[key](func, *args, **kwargs)
         if name and name != "__get__" and len(self.seen) < 64:
             self.seen.append(name)
         return func(*args, **kwargs)
@@ -80,7 +84,7 @@ class CallSite:
         for name in shadowed:
             module.__dict__.pop(name, None)
         if output is not None and due and self.required and not any(mode.fired[f] for f in self.required):
-            names = ", ".join(getattr(f, "__name__", str(f)) for f in self.required)
+            names = ", ".join(f if isinstance(f, str) else getattr(f, "__name__", str(f)) for f in self.required)
             raise RuntimeError(f"{type(module).__name__}: its forward called none of {names} (it called: "
                                f"{', '.join(dict.fromkeys(mode.seen)) or 'nothing torch handles'}), so what is to "
                                "change in them was not applied")
