@@ -28,51 +28,11 @@ import torch.nn.functional as F
 from torch.utils._pytree import tree_flatten, tree_map
 
 from ...system.log import Log
+from ..transfer import Ahead, leaves as _leaves, map_tensors as _map_leaves, move as _move, nbytes, pin as _pin
 from .representation import Representation, aten
 
 log = Log(name="offload")
 HOST = torch.device("cpu")
-
-
-# ── the tensors a tensor or a representation stores ──────────────────────────────────────────────────────────
-
-def _leaves(t):
-    if isinstance(t, Representation):
-        names, _ = t.__tensor_flatten__()
-        return [leaf for n in names for leaf in _leaves(getattr(t, n))]
-    return [t]
-
-
-def _map_leaves(t, fn):
-    """The same tensor (or representation) with each stored tensor replaced by fn of it."""
-    if isinstance(t, Representation):
-        names, fields = t.__tensor_flatten__()
-        inner = {n: _map_leaves(getattr(t, n), fn) for n in names}
-        return type(t).__tensor_unflatten__(inner, fields, t.shape, t.stride())
-    return fn(t)
-
-
-def nbytes(t) -> int:
-    """The bytes a tensor (or a representation) stores."""
-    return sum(leaf.numel() * leaf.element_size() for leaf in _leaves(t))
-
-
-_PIN_WARNED = []
-
-
-def _pin(t):
-    # Pinned, so that the device copies from it asynchronously; where the host cannot pin (no accelerator), as it is.
-    try:
-        return _map_leaves(t, lambda leaf: leaf if leaf.is_pinned() else leaf.pin_memory())
-    except RuntimeError as e:
-        if not _PIN_WARNED:
-            _PIN_WARNED.append(True)
-            log.warning(f"host memory not pinned ({e}): copies to the device are synchronous")
-        return t
-
-
-def _move(t, device):
-    return _map_leaves(t, lambda leaf: leaf.to(device, non_blocking=True))
 
 
 # ── the copies ahead of use ──────────────────────────────────────────────────────────────────────────────────
@@ -96,7 +56,7 @@ class Prefetcher:
         self._ready = {}        # id(host) -> (weak reference, its form on the device, event, bytes)
         self._in_flight = 0
         self._lock = threading.Lock()
-        self._stream = None if self.device.type == "cpu" else torch.Stream(device=self.device)
+        self._ahead_copies = Ahead(self.device)
 
     def order(self):
         """The hosts in the order recorded (those still alive)."""
@@ -118,12 +78,7 @@ class Prefetcher:
             if got is not None:
                 self._in_flight -= got[3]
         if got is not None:
-            form, event = got[1], got[2]
-            if event is not None:
-                current = torch.accelerator.current_stream(self.device)
-                current.wait_event(event)
-                for leaf in _leaves(form):
-                    leaf.record_stream(current)  # made on the copy stream, used on this one
+            form = self._ahead_copies.take((got[1], got[2]))
             self.hits += 1
         else:
             form = _move(host, self.device)
@@ -157,13 +112,7 @@ class Prefetcher:
                 self._in_flight -= self._ready.pop(k)[3]
 
     def _copy(self, host):
-        if self._stream is None:
-            return _move(host, self.device), None
-        with self._stream:
-            form = _move(host, self.device)
-            event = torch.Event(device=self.device)
-            event.record(self._stream)
-        return form, event
+        return self._ahead_copies.start(host)
 
     def clear(self):
         """Forget the order and the copies made ahead."""
