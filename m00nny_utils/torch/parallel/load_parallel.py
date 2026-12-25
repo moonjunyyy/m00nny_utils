@@ -2,27 +2,45 @@ import re
 import json
 from glob import glob
 from os import path
+from typing import NamedTuple, Optional
 
 import torch
+import torch.distributed as dist
 from ...system.log import Log
 from ...system.task_pool import Task
 from .info import MultiprocessDeviceInfo, TensorParallelInfo  # noqa: F401 (the records the runtime passes)
 from .meta_device_context import MetaDeviceContext
-from .sharded_modules import (
-    ShardedEmbedding,
-    ShardedLinear,
-    ShardedConv1D,
-    ShardedConv2D
-)
+from .representation import Int4, Shard, shard_index
 
 log = Log(name="load_parallel")
-
-# The modules that hold a part of their tensors: each says which part (shard_of).
-SHARDED_MODULES = (ShardedEmbedding, ShardedLinear, ShardedConv1D, ShardedConv2D)
 
 # The expressions are parameters: each is matched (re.match) against the dotted name of a module, the name it
 # has in the model (layers.0.self_attn.q_proj). They are the fields of TensorParallelInfo, by the same names,
 # so a record passes as **dataclasses.asdict(info).
+#
+# The modules stay as they are: what an expression decides is how the parameters of the module it names are held
+# (representation.py). A split holds the part of one dimension that this rank has (Shard); quantize_ids hold a
+# matrix in 4-bit codes (Int4), of the part when it is split too. The module's own forward computes on them.
+
+# (the expressions' argument, the module types, {parameter: the dimension split}), in the order an expression
+# was tried: the first that names a module of its types decides.
+_SPLITS = (
+    ("embed_parallel_ids", (torch.nn.Embedding,), {"weight": 0}),
+    ("row_parallel_ids", (torch.nn.Linear,), {"weight": 0, "bias": 0}),
+    ("col_parallel_ids", (torch.nn.Linear,), {"weight": 1}),
+    ("conv_parallel_ids", (torch.nn.Conv1d, torch.nn.Conv2d), {"weight": 1}),
+)
+# the module types whose matrix quantize_ids may name, and the matrix
+_QUANTIZED = ((torch.nn.Linear, torch.nn.Embedding), "weight")
+
+
+class _Spec(NamedTuple):
+    """How a parameter is held: `dim` split among the `world` ranks (None: whole), its part the `rank`-th; in
+    4-bit codes of `group` columns a scale (None: as it is)."""
+    dim: Optional[int]
+    rank: int
+    world: int
+    group: Optional[int]
 
 
 def _set_module(
@@ -44,6 +62,65 @@ def _check_regex_match(name: str, regex_list: list[str]) -> bool:
     return False
 
 
+def _spec_of(module_name: str, module: torch.nn.Module, attr: str, expressions: dict,
+             quantize_ids: list[str], quantize_group: int) -> Optional[_Spec]:
+    dim = None
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    rank = dist.get_rank() if dist.is_initialized() else 0
+    if dist.is_initialized():  # without a process group nothing is split: every rank holds the whole
+        for argument, types, dims in _SPLITS:
+            if isinstance(module, types) and _check_regex_match(module_name, expressions[argument]):
+                if isinstance(module, (torch.nn.Conv1d, torch.nn.Conv2d)) and module.groups != 1:
+                    raise ValueError(f"{module_name}: splitting a convolution's input channels needs groups == 1 "
+                                     f"(this one has groups == {module.groups})")
+                dim = dims.get(attr)
+                break
+    group = None
+    if (isinstance(module, _QUANTIZED[0]) and attr == _QUANTIZED[1]
+            and _check_regex_match(module_name, quantize_ids)):
+        group = quantize_group
+    if dim is None and group is None:
+        return None
+    return _Spec(dim, rank, world, group)
+
+
+def _specs(model: torch.nn.Module, expressions: dict, quantize_ids: list[str], quantize_group: int):
+    """Each parameter (by identity) with how it is held, and every (module, attribute) that holds it. A parameter
+    that several modules share (tied) is one tensor: it is held one way, the way the names that decide it agree."""
+    specs, places, names = {}, {}, {}
+    for module_name, module in model.named_modules():
+        for attr, param in module.named_parameters(recurse=False):
+            name = f"{module_name}.{attr}" if module_name else attr
+            spec = _spec_of(module_name, module, attr, expressions, quantize_ids, quantize_group)
+            key = id(param)
+            places.setdefault(key, []).append((module, attr))
+            names.setdefault(key, name)
+            if spec is not None:
+                if specs.get(key) not in (None, spec):
+                    raise ValueError(f"{name} is the parameter {names[key]} (tied), which the expressions hold "
+                                     f"another way: {specs[key]} and {spec}")
+                specs[key] = spec
+    return specs, places, names
+
+
+def _index(spec: _Spec, shape):
+    # the block of the full tensor that is read and held (None: the whole)
+    return None if spec.dim is None else shard_index(shape, spec.dim, spec.rank, spec.world)
+
+
+def _represent(block: torch.Tensor, spec: _Spec, shape, requires_grad: bool) -> torch.nn.Parameter:
+    """The parameter holding `block` (the full tensor's block _index names) as `spec` says."""
+    if spec.group is not None:
+        if spec.dim == 1 and _index(spec, shape)[1].start % spec.group != 0:
+            raise ValueError(f"the part of columns {_index(spec, shape)[1]} does not start at a group of "
+                             f"{spec.group}: its codes would not be the matrix's")
+        block = Int4.quantize(block, spec.group)
+        requires_grad = False  # a matrix in codes is not trained
+    if spec.dim is not None:
+        block = Shard(block, shape, spec.dim, spec.rank, spec.world)
+    return torch.nn.Parameter(block, requires_grad=requires_grad)
+
+
 def convert_to_sharded_module(
     module: torch.nn.Module,
     embed_parallel_ids: list[str] = [],
@@ -51,10 +128,14 @@ def convert_to_sharded_module(
     col_parallel_ids: list[str] = [],
     seq_parallel_ids: list[str] = [],
     conv_parallel_ids: list[str] = [],
+    quantize_ids: list[str] = [],
+    quantize_group: int = 32,
 ) -> torch.nn.Module:
-    """The module, with every submodule at any depth whose name an expression matches replaced by its sharded
-    module: embed → ShardedEmbedding, row → ShardedLinear(row_parallel=True), col → ShardedLinear(row_parallel=
-    False), conv → ShardedConv1D / ShardedConv2D."""
+    """The module, with the parameters of every submodule at any depth whose name an expression matches held as
+    it says (the modules themselves stay): embed → an Embedding's rows split; row → a Linear's output features
+    split (weight and bias); col → a Linear's input features split; conv → a Conv1d's / Conv2d's input channels
+    split (groups == 1); quantize → a Linear's / Embedding's matrix in 4-bit codes of `quantize_group` columns a
+    scale. Splits need a process group (without one, nothing is split)."""
     # The sequeance parallel, adopted to the normalization layer
     # can be model dependant, so it is not implemented here.
     return _convert_to_sharded_module_recursive(
@@ -64,15 +145,9 @@ def convert_to_sharded_module(
         col_parallel_ids,
         seq_parallel_ids,
         conv_parallel_ids,
+        quantize_ids=quantize_ids,
+        quantize_group=quantize_group,
     )
-
-
-def _check_replaceable(name: str, module: torch.nn.Module, base: type) -> None:
-    # The sharded module stands in for `base` itself. A subclass with a forward of its own (Gemma 4's scaled
-    # embedding multiplies after the lookup) would lose it: refused, rather than giving another output.
-    if type(module).forward is not base.forward:
-        raise TypeError(f"{name}: {type(module).__name__} has a forward of its own; replacing it by the sharded "
-                        f"{base.__name__} would drop it")
 
 
 def _convert_to_sharded_module_recursive(
@@ -83,64 +158,22 @@ def _convert_to_sharded_module_recursive(
     seq_parallel_ids: list[str] = [],
     conv_parallel_ids: list[str] = [],
     prefix: str = "",
+    quantize_ids: list[str] = [],
+    quantize_group: int = 32,
 ) -> torch.nn.Module:
-    # The modules are listed before any is replaced: the walk does not go into a module it has just put in.
-    for module_name, module in list(model.named_modules()):
-        if (
-            any(re.match(_expression, module_name,)
-                for _expression in embed_parallel_ids) and
-            isinstance(module, torch.nn.Embedding)
-        ):
-            _check_replaceable(module_name, module, torch.nn.Embedding)
-            _set_module(
-                module_name,
-                model,
-                ShardedEmbedding(module),
-            )
-        elif (
-            any(re.match(_expression, module_name,)
-                for _expression in row_parallel_ids) and
-            isinstance(module, torch.nn.Linear)
-        ):
-            _check_replaceable(module_name, module, torch.nn.Linear)
-            _set_module(
-                module_name,
-                model,
-                ShardedLinear(module, row_parallel=True),
-            )
-        elif (
-            any(re.match(_expression, module_name,)
-                for _expression in col_parallel_ids) and
-            isinstance(module, torch.nn.Linear)
-        ):
-            _check_replaceable(module_name, module, torch.nn.Linear)
-            _set_module(
-                module_name,
-                model,
-                ShardedLinear(module, row_parallel=False),
-            )
-        elif (
-            any(re.match(_expression, module_name,)
-                for _expression in conv_parallel_ids) and
-            isinstance(module, torch.nn.Conv1d)
-        ):
-            _check_replaceable(module_name, module, torch.nn.Conv1d)
-            _set_module(
-                module_name,
-                model,
-                ShardedConv1D(module),
-            )
-        elif (
-            any(re.match(_expression, module_name,)
-                for _expression in conv_parallel_ids) and
-            isinstance(module, torch.nn.Conv2d)
-        ):
-            _check_replaceable(module_name, module, torch.nn.Conv2d)
-            _set_module(
-                module_name,
-                model,
-                ShardedConv2D(module),
-            )
+    expressions = dict(embed_parallel_ids=embed_parallel_ids, row_parallel_ids=row_parallel_ids,
+                       col_parallel_ids=col_parallel_ids, seq_parallel_ids=seq_parallel_ids,
+                       conv_parallel_ids=conv_parallel_ids)
+    # Every parameter is decided before any is replaced; a parameter held in modules at any depth is replaced in each.
+    specs, places, _ = _specs(model, expressions, quantize_ids, quantize_group)
+    for key, spec in specs.items():
+        module, attr = places[key][0]
+        param = module._parameters[attr]
+        index = _index(spec, param.shape)
+        block = param.detach() if index is None else param.detach()[index]
+        new = _represent(block.clone(), spec, param.shape, param.requires_grad)
+        for module, attr in places[key]:
+            setattr(module, attr, new)
     return model
 
 
@@ -193,10 +226,12 @@ def load_as_sharded_module(
     conv_parallel_ids: list[str] = [],
     checkpoint_names: list[tuple[str, str]] = [],
     device=None,
+    quantize_ids: list[str] = [],
+    quantize_group: int = 32,
 ) -> torch.nn.Module:
-    """The model with the modules the expressions name sharded (convert_to_sharded_module) and every parameter
-    read from the checkpoint: of a sharded module the block it holds (shard_of), of any other the whole tensor,
-    in the parameter's dtype.
+    """The model with every parameter read from the checkpoint, held as the expressions say
+    (convert_to_sharded_module): of a split parameter only the block its part holds is read, a quantized matrix
+    is put in codes as it is read (its part, when split too), any other is read whole; in the parameter's dtype.
 
     model_name_or_path: a folder holding the checkpoint, or a Hugging Face repository, which is downloaded.
     checkpoint_names: (expression, replacement) pairs that turn a parameter's name in the model into its name in
@@ -212,49 +247,50 @@ def load_as_sharded_module(
         from huggingface_hub import snapshot_download
         weight_location = snapshot_download(repo_id=model_name_or_path)
     files = _weight_files(weight_location)
-    model = convert_to_sharded_module(
-        model,
-        embed_parallel_ids,
-        row_parallel_ids,
-        col_parallel_ids,
-        seq_parallel_ids,
-        conv_parallel_ids,
-    )
+    expressions = dict(embed_parallel_ids=embed_parallel_ids, row_parallel_ids=row_parallel_ids,
+                       col_parallel_ids=col_parallel_ids, seq_parallel_ids=seq_parallel_ids,
+                       conv_parallel_ids=conv_parallel_ids)
+    specs, places, names = _specs(model, expressions, quantize_ids, quantize_group)
     if device is None:
         device = (torch.device("cuda", torch.cuda.current_device())
                   if torch.cuda.is_available() else torch.device("cpu"))
 
-    state_dict, first_name, tied = {}, {}, []
-    for module_name, module in model.named_modules():
-        for attr, param in module.named_parameters(recurse=False):
-            name = f"{module_name}.{attr}" if module_name else attr
-            if id(param) in first_name:
-                tied.append((module, attr, first_name[id(param)]))
-                continue
-            first_name[id(param)] = name
-            key = _checkpoint_name(name, checkpoint_names)
-            if key not in files:
-                raise KeyError(f"{name}: the checkpoint at {weight_location} has no tensor {key!r} "
-                               "(checkpoint_names maps the model's names to the checkpoint's)")
-            task = Task(
-                target=_load_single_tensor_shareded,
-                kwargs={
-                    "name": key,
-                    "path": files[key],
-                    "index": module.shard_of(attr) if isinstance(module, SHARDED_MODULES) else None,
-                    "dtype": param.dtype,
-                    "device": device,
-                }
-            )
-            task.start()  # a Task runs once started; join waits for it
-            state_dict[name] = task
-    for k, v in state_dict.items():
-        state_dict[k] = v.join()
-    # Not strict: the tied names and the buffers are not in state_dict.
+    state_dict, tasks = {}, {}
+    for key, name in names.items():
+        module, attr = places[key][0]
+        param = module._parameters[attr]
+        checkpoint_key = _checkpoint_name(name, checkpoint_names)
+        if checkpoint_key not in files:
+            raise KeyError(f"{name}: the checkpoint at {weight_location} has no tensor {checkpoint_key!r} "
+                           "(checkpoint_names maps the model's names to the checkpoint's)")
+        task = Task(
+            target=_load_single_tensor_shareded,
+            kwargs={
+                "name": checkpoint_key,
+                "path": files[checkpoint_key],
+                "index": _index(specs[key], param.shape) if key in specs else None,
+                "dtype": param.dtype,
+                "device": device,
+            }
+        )
+        task.start()  # a Task runs once started; join waits for it
+        tasks[key] = task
+    held = {}
+    for key, task in tasks.items():
+        block = task.join()
+        module, attr = places[key][0]
+        param = module._parameters[attr]
+        if key in specs:
+            held[key] = _represent(block, specs[key], param.shape, param.requires_grad)
+        else:
+            state_dict[names[key]] = block
+    # Not strict: the tied names, the held parameters and the buffers are not in state_dict.
     model.load_state_dict(state_dict, strict=False, assign=True)
     parameters = dict(model.named_parameters())
-    for module, attr, name in tied:
-        setattr(module, attr, parameters[name])
+    for key, places_of in places.items():
+        new = held.get(key, parameters.get(names[key]))
+        for module, attr in places_of:
+            setattr(module, attr, new)
     unread = [n for n, p in model.named_parameters(remove_duplicate=False) if p.is_meta]
     if unread:
         raise RuntimeError(f"parameters left on the meta device, not read: {unread}")
@@ -270,10 +306,13 @@ def load_transformers_as_sharded_module(
     conv_parallel_ids: list[str] = [],
     checkpoint_names: list[tuple[str, str]] = [],
     device=None,
+    quantize_ids: list[str] = [],
+    quantize_group: int = 32,
     **kwargs,
 ) -> torch.nn.Module:
     """The transformers model of `model_name_or_path` (AutoConfig.from_pretrained with **kwargs, then
-    AutoModel.from_config), made on the meta device and loaded sharded (load_as_sharded_module)."""
+    AutoModel.from_config), made on the meta device and loaded with its parameters held as the expressions say
+    (load_as_sharded_module)."""
     from transformers import AutoConfig, AutoModel
     config = AutoConfig.from_pretrained(model_name_or_path, **kwargs)
     with MetaDeviceContext():
@@ -288,4 +327,6 @@ def load_transformers_as_sharded_module(
         conv_parallel_ids,
         checkpoint_names=checkpoint_names,
         device=device,
+        quantize_ids=quantize_ids,
+        quantize_group=quantize_group,
     )
