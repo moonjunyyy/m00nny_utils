@@ -111,17 +111,16 @@ class _LayerPromptTuning(_MetaPEFTHandler):
                 self._get_qkv = self._multiple_linear_get_qkv
             elif re.match(r'.*v_proj.bias', _name):
                 self.v_proj_bias = _param
-        # The attention runs its own forward; the calls it makes whose names the expressions sdpa_call /
-        # mha_call match are answered here, with the prompt's halves before the keys and the values: an
-        # attention kernel's keys and values are received as it is given them, and those of a whole multi-head
-        # attention function are its inputs projected by the attention's own projections (found above).
+        # The attention runs its own forward; the aten op the expression sdpa_op names is answered at the
+        # dispatcher (above autograd, before the backend is chosen) with the prompt's halves before the keys
+        # and the values it is given — inside nn.MultiheadAttention's function too, on every backend.
         self._call_input = None
         _prefix = prompt_fn == 'prefix'
         self._site = CallSite(
             self.attn_module,
-            functions={self.sdpa_call: self._sdpa_rule, self.mha_call: self._mha_rule} if _prefix else None,
+            ops={self.sdpa_op: self._sdpa_rule} if _prefix else None,
             inputs=self._input_rule,
-            required=(self.sdpa_call, self.mha_call) if _prefix else (),
+            required=(self.sdpa_op,) if _prefix else (),
             due=lambda: self.query_embed is not None,
         )
 
@@ -190,10 +189,8 @@ class _LayerPromptTuning(_MetaPEFTHandler):
 
     # A prompt is used by one call, then the query is taken (a layer whose query stays sets this False).
     _consume_query = True
-    # The calls answered, by name (re.fullmatch on the torch function's name): an attention kernel given the
-    # keys and values, and a whole multi-head attention function given the inputs.
-    sdpa_call = r'.*scaled_dot_product_attention'
-    mha_call = r'.*multi_head_attention_forward'
+    # The aten op answered, by name (re.fullmatch on 'aten::name'): the attention every backend splits.
+    sdpa_op = r'aten::scaled_dot_product_attention'
 
     def _input_rule(self, args, kwargs):
         # The attention's input (batch, tokens, dim) is what the prompt selection reads; prompt_fn 'prompt' puts
@@ -240,42 +237,6 @@ class _LayerPromptTuning(_MetaPEFTHandler):
         key = torch.cat((pk, key), dim=-2)
         value = torch.cat((pv, value), dim=-2)
         return func(query, key, value, self._pad_mask(attn_mask, pk.shape[-2]), *args, **kwargs)
-
-    def _mha_rule(self, func, query, key, value, embed_dim_to_check, num_heads, in_proj_weight, in_proj_bias,
-                  bias_k, bias_v, add_zero_attn, dropout_p, out_proj_weight, out_proj_bias, training=True,
-                  key_padding_mask=None, need_weights=True, attn_mask=None, use_separate_proj_weight=False,
-                  q_proj_weight=None, k_proj_weight=None, v_proj_weight=None, static_k=None, static_v=None,
-                  average_attn_weights=True, is_causal=False):
-        # The whole function, given its keys and values (static_k / static_v): its inputs projected by the
-        # attention's own projections, found by the expressions in __init__ (_get_qkv), after the prompt's.
-        rest = dict(training=training, key_padding_mask=key_padding_mask, need_weights=need_weights,
-                    attn_mask=attn_mask, use_separate_proj_weight=use_separate_proj_weight,
-                    q_proj_weight=q_proj_weight, k_proj_weight=k_proj_weight, v_proj_weight=v_proj_weight,
-                    static_k=static_k, static_v=static_v, average_attn_weights=average_attn_weights,
-                    is_causal=is_causal)
-        head = (query, key, value, embed_dim_to_check, num_heads, in_proj_weight, in_proj_bias, bias_k, bias_v,
-                add_zero_attn, dropout_p, out_proj_weight, out_proj_bias)
-        if self.query_embed is None:
-            return func(*head, **rest)
-        if bias_k is not None or add_zero_attn or static_k is not None or is_causal:
-            raise NotImplementedError("prefix prompts with bias_k, add_zero_attn, static keys or a causal mask")
-        if getattr(self, '_get_qkv', None) is None:
-            raise RuntimeError(f"{type(self.attn_module).__name__}: no parameter matched the projection "
-                               "expressions ((qkv|in_proj).weight, q_proj / k_proj / v_proj .weight)")
-        # (source, batch, dim) as the function takes them; _get_qkv reads (batch, tokens, dim)
-        if key is value:  # one input (a self-attention): one projection gives both
-            _, k, v = self._get_qkv(key.transpose(0, 1))
-        else:
-            _, k, _ = self._get_qkv(key.transpose(0, 1))
-            _, _, v = self._get_qkv(value.transpose(0, 1))
-        B, H, S, d = k.shape
-        pk, pv = self._prefix(k)
-        L = pk.shape[-2]
-        rest.update(static_k=torch.cat((pk, k), dim=2).reshape(B * H, L + S, d),
-                    static_v=torch.cat((pv, v), dim=2).reshape(B * H, L + S, d),
-                    key_padding_mask=self._pad_mask(key_padding_mask, L),
-                    attn_mask=self._pad_mask(attn_mask, L))
-        return func(*head, **rest)
 
     def _task_specific_selection(self, _input):
         B, N, C = _input.shape

@@ -9,6 +9,10 @@ hook that runs even when the forward raises:
    makes during its call (a TorchFunctionMode); a key may instead be an expression the called function's name
    must match (re.fullmatch). A function torch itself handles as a whole (e.g.
    F.multi_head_attention_forward) is seen as that call, not inside it, so the rules name the call the module makes.
+ - ops: {aten op (or an expression for its name): rule}, rule(original, *args, **kwargs) answering each call of
+   the op during the module's call at the dispatcher, above autograd and before a backend is chosen (aten.py):
+   it sees the op inside functions torch handles as a whole too. While ops are active a torch-function mode is
+   on as well, which keeps fused fast paths (nn.MultiheadAttention's) from going around the op.
  - inputs: (args, kwargs) -> (args, kwargs), the call's arguments changed before the forward runs.
  - required: functions of which at least one must have been answered in a call that returned and was due (due():
    whether this call has anything to change; default always); otherwise the call raises (a rule that never met
@@ -19,6 +23,8 @@ from collections import Counter
 
 import torch
 from torch.overrides import TorchFunctionMode
+
+from . import aten as _aten
 
 
 class _Rules(TorchFunctionMode):
@@ -41,8 +47,10 @@ class _Rules(TorchFunctionMode):
 
 
 class CallSite:
-    def __init__(self, module, params=None, functions=None, inputs=None, required=(), due=None):
+    def __init__(self, module, params=None, functions=None, inputs=None, required=(), due=None, ops=None):
         self.module, self.params, self.functions = module, dict(params or {}), dict(functions or {})
+        self.ops = {_aten.resolve(k): r for k, r in (ops or {}).items()}
+        self._op_keys = {k: _aten.resolve(k) for k in (ops or {})}
         self.inputs, self.required, self.due = inputs, tuple(required), due
         self._handles, self._calls = [], []
 
@@ -70,20 +78,30 @@ class CallSite:
             if t is not None:
                 module.__dict__[name] = t
                 shadowed.append(name)
-        mode = None
-        if self.functions:
+        mode = frame = None
+        if self.functions or self.ops:
             mode = _Rules(self.functions)
             mode.__enter__()
-        self._calls.append((shadowed, mode, due))
+        if self.ops:
+            device = next((a.device.type for a in args if isinstance(a, torch.Tensor)), "cpu")
+            for op in self.ops:
+                _aten.register(op, device)
+            frame = _aten.Frame(self.ops).__enter__()
+        self._calls.append((shadowed, mode, frame, due))
         return changed
 
     def _exit(self, module, args, output):
-        shadowed, mode, due = self._calls.pop()
+        shadowed, mode, frame, due = self._calls.pop()
+        if frame is not None:
+            frame.__exit__()
         if mode is not None:
             mode.__exit__(None, None, None)
         for name in shadowed:
             module.__dict__.pop(name, None)
-        if output is not None and due and self.required and not any(mode.fired[f] for f in self.required):
+        def fired(key):
+            return (mode.fired[key] if mode is not None else 0) + \
+                (frame.fired[self._op_keys[key]] if frame is not None and key in self._op_keys else 0)
+        if output is not None and due and self.required and not any(fired(f) for f in self.required):
             names = ", ".join(f if isinstance(f, str) else getattr(f, "__name__", str(f)) for f in self.required)
             raise RuntimeError(f"{type(module).__name__}: its forward called none of {names} (it called: "
                                f"{', '.join(dict.fromkeys(mode.seen)) or 'nothing torch handles'}), so what is to "
