@@ -9,9 +9,15 @@ object stays as it is in memory, so a cache comes back exactly as the model left
 The bytes on the device are the bytes of the storages the tensors hold there (a view keeps its whole storage: a
 sliding layer's window cut from a longer prefill holds the prefill). A cache moved away and back is compacted to
 what its tensors show.
+
+Writing to disk does not hold the engine: a session pushed out is copied to host memory (from the device on a
+stream of its own, into pinned memory) and a writer thread waits for the copy and writes the file. The device
+memory is free for reuse once the copy has read it; a session used again before its file is written comes back
+from that host copy.
 """
 import itertools
 import os
+import queue
 import threading
 from typing import Optional
 
@@ -84,6 +90,7 @@ class SessionKV:
         self.where = DEVICE
         self.used = 0
         self.path: Optional[str] = None
+        self.pending = None  # the write in flight: its host copy, until the file is written
 
     def tensors(self):
         return [] if self.cache is None else [_get(h, k) for h, k in _slots(self.cache)]
@@ -111,6 +118,11 @@ class KVStore:
         self._clock = itertools.count(1)
         self._lock = threading.RLock()
         self.moves = {(DEVICE, HOST): 0, (DEVICE, DISK): 0, (HOST, DISK): 0, (HOST, DEVICE): 0, (DISK, DEVICE): 0}
+        self.from_pending = 0  # sessions brought back from a host copy whose file was not written yet
+        self._d2h = None if self.device.type == "cpu" else torch.Stream(device=self.device)
+        self._writes = queue.Queue()
+        self._writer = threading.Thread(target=self._write_loop, name="kv-writer", daemon=True)
+        self._writer.start()
 
     # ── use ──
 
@@ -145,8 +157,22 @@ class KVStore:
         """Forget a session (its file too)."""
         with self._lock:
             s = self.sessions.pop(session_id, None)
-            if s is not None and s.path and os.path.exists(s.path):
+            if s is None:
+                return
+            if s.pending is not None:
+                s.pending["cancelled"] = True
+                s.pending = None
+            if s.path and os.path.exists(s.path):
                 os.remove(s.path)
+
+    def flush(self):
+        """Wait until every file asked for is written."""
+        self._writes.join()
+
+    def close(self):
+        self.flush()
+        self._writes.put(None)
+        self._writer.join()
 
     # ── accounting ──
 
@@ -172,27 +198,87 @@ class KVStore:
             self._to_disk(s)
 
     def _to_disk(self, s: SessionKV):
-        from safetensors.torch import save_file
         slots = _slots(s.cache)
         path = os.path.join(self.directory, f"{_safe(s.id)}.safetensors")
-        save_file({str(i): _get(h, k).detach().to("cpu", copy=True).contiguous() for i, (h, k) in enumerate(slots)},
-                  path)
+        host, event = self._host_copy([_get(h, k) for h, k in slots], from_host=(s.where == HOST))
         for h, k in slots:
             t = _get(h, k)
             _set(h, k, torch.empty(t.shape, dtype=t.dtype, device="meta"))  # shape kept, no storage
+        job = {"session": s, "path": path, "host": host, "event": event, "cancelled": False}
         self.moves[(s.where, DISK)] += 1
-        s.where, s.path = DISK, path
+        s.where, s.path, s.pending = DISK, path, job
+        self._writes.put(job)
+
+    def _host_copy(self, tensors, from_host):
+        """Host copies of the tensors, and the event after which they hold the values (None: they do now)."""
+        if from_host or self._d2h is None:
+            return [t.detach().contiguous() if from_host else t.detach().clone().contiguous() for t in tensors], None
+        stream = self._d2h
+        stream.wait_stream(torch.accelerator.current_stream(self.device))  # after what computed them
+        out = []
+        with stream:
+            for t in tensors:
+                try:
+                    dst = torch.empty(t.shape, dtype=t.dtype, pin_memory=True)
+                except RuntimeError:
+                    dst = torch.empty(t.shape, dtype=t.dtype)
+                dst.copy_(t, non_blocking=True)
+                t.record_stream(stream)  # its memory is not reused before the copy has read it
+                out.append(dst)
+            event = torch.Event(device=self.device)
+            event.record(stream)
+        return out, event
+
+    def _write(self, path, tensors):
+        from safetensors.torch import save_file
+        save_file({str(i): t for i, t in enumerate(tensors)}, path)
+
+    def _write_loop(self):
+        while True:
+            job = self._writes.get()
+            if job is None:
+                self._writes.task_done()
+                return
+            try:
+                if not job["cancelled"]:
+                    if job["event"] is not None:
+                        job["event"].synchronize()
+                    self._write(job["path"], job["host"])
+                with self._lock:
+                    if job["cancelled"]:
+                        if os.path.exists(job["path"]) and job["session"].pending is not job \
+                                and job["session"].where != DISK:
+                            os.remove(job["path"])
+                    elif job["session"].pending is job:
+                        job["session"].pending = None  # the file holds it now: the host copy goes
+            except BaseException as e:
+                log.error(f"writing {job['path']}: {type(e).__name__}: {e}")
+            finally:
+                self._writes.task_done()
 
     def _bring(self, s: SessionKV):
         if s.where == HOST:
             self._move(s, self.device)
             self.moves[(HOST, DEVICE)] += 1
         elif s.where == DISK:
-            from safetensors.torch import load_file
-            loaded = load_file(s.path, device=str(self.device))
-            for i, (h, k) in enumerate(_slots(s.cache)):
-                _set(h, k, loaded[str(i)])
-            os.remove(s.path)
+            job = s.pending
+            if job is not None:
+                # its file not written yet (or just written): back from the host copy; the write is dropped
+                job["cancelled"] = True
+                s.pending = None
+                if job["event"] is not None:
+                    job["event"].synchronize()
+                tensors = [t.to(self.device, non_blocking=True) for t in job["host"]]
+                if os.path.exists(s.path):
+                    os.remove(s.path)
+                self.from_pending += 1
+            else:
+                from safetensors.torch import load_file
+                loaded = load_file(s.path, device=str(self.device))
+                tensors = [loaded[str(i)] for i in range(len(loaded))]
+                os.remove(s.path)
+            for (h, k), t in zip(_slots(s.cache), tensors):
+                _set(h, k, t)
             s.path = None
             self.moves[(DISK, DEVICE)] += 1
         s.where = DEVICE
