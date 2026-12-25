@@ -9,7 +9,9 @@ class MetaDeviceContext:
         self.original_register_parameter = torch.nn.Module.register_parameter
 
         def register_parameter_meta(module, name, param):
-            if param is not None:
+            # One already on the meta device is registered as it is, so that a parameter set under a second
+            # name (tied weights) stays the same object.
+            if param is not None and not param.is_meta:
                 param = torch.nn.Parameter(
                     param.to(device="meta"),
                     requires_grad=param.requires_grad,)
