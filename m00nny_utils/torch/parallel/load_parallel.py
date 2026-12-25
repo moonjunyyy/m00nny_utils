@@ -10,7 +10,7 @@ from ...system.log import Log
 from ...system.task_pool import Task
 from .info import MultiprocessDeviceInfo, TensorParallelInfo  # noqa: F401 (the records the runtime passes)
 from .meta_device_context import MetaDeviceContext
-from .representation import Int4, Shard, shard_index
+from ..substitution import Int4, Shard, shard_index
 
 log = Log(name="load_parallel")
 
@@ -19,7 +19,7 @@ log = Log(name="load_parallel")
 # so a record passes as **dataclasses.asdict(info).
 #
 # The modules stay as they are: what an expression decides is how the parameters of the module it names are held
-# (representation.py). A split holds the part of one dimension that this rank has (Shard); quantize_ids hold a
+# (torch/substitution). A split holds the part of one dimension that this rank has (Shard); quantize_ids hold a
 # matrix in 4-bit codes (Int4), of the part when it is split too. The module's own forward computes on them.
 
 # (the expressions' argument, the module types, {parameter: the dimension split}), in the order an expression

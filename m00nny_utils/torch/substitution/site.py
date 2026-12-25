@@ -1,0 +1,86 @@
+"""What a module sees, changed for the length of each of its calls; the module's forward is not replaced.
+
+CallSite(module, params=..., functions=..., inputs=..., required=...) is attached by a forward pre-hook and a forward
+hook that runs even when the forward raises:
+ - params: {name: make}, make() giving the tensor the module reads as `name` during the call (a representation such
+   as Delta), or None to leave it; it shadows the registered parameter through the module's __dict__, as an
+   attribute does, and is taken away after the call.
+ - functions: {function: rule}, rule(function, *args, **kwargs) answering each call of `function` the module's code
+   makes during its call (a TorchFunctionMode). A function torch itself handles as a whole (e.g.
+   F.multi_head_attention_forward) is seen as that call, not inside it, so the rules name the call the module makes.
+ - inputs: (args, kwargs) -> (args, kwargs), the call's arguments changed before the forward runs.
+ - required: functions of which at least one must have been answered in a call that returned and was due (due():
+   whether this call has anything to change; default always); otherwise the call raises (a rule that never met
+   its function would leave the output silently unchanged), naming what was called.
+"""
+from collections import Counter
+
+import torch
+from torch.overrides import TorchFunctionMode
+
+
+class _Rules(TorchFunctionMode):
+    def __init__(self, rules):
+        super().__init__()
+        self.rules, self.fired, self.seen = rules, Counter(), []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        rule = self.rules.get(func)
+        if rule is not None:
+            self.fired[func] += 1
+            return rule(func, *args, **kwargs)
+        name = getattr(func, "__name__", None)
+        if name and name != "__get__" and len(self.seen) < 64:
+            self.seen.append(name)
+        return func(*args, **kwargs)
+
+
+class CallSite:
+    def __init__(self, module, params=None, functions=None, inputs=None, required=(), due=None):
+        self.module, self.params, self.functions = module, dict(params or {}), dict(functions or {})
+        self.inputs, self.required, self.due = inputs, tuple(required), due
+        self._handles, self._calls = [], []
+
+    @property
+    def attached(self) -> bool:
+        return bool(self._handles)
+
+    def attach(self):
+        if not self._handles:
+            self._handles = [self.module.register_forward_pre_hook(self._enter, with_kwargs=True),
+                             self.module.register_forward_hook(self._exit, always_call=True)]
+        return self
+
+    def detach(self):
+        for h in self._handles:
+            h.remove()
+        self._handles = []
+
+    def _enter(self, module, args, kwargs):
+        due = self.due() if self.due is not None else True
+        changed = self.inputs(args, kwargs) if self.inputs is not None else None
+        shadowed = []
+        for name, make in self.params.items():
+            t = make()
+            if t is not None:
+                module.__dict__[name] = t
+                shadowed.append(name)
+        mode = None
+        if self.functions:
+            mode = _Rules(self.functions)
+            mode.__enter__()
+        self._calls.append((shadowed, mode, due))
+        return changed
+
+    def _exit(self, module, args, output):
+        shadowed, mode, due = self._calls.pop()
+        if mode is not None:
+            mode.__exit__(None, None, None)
+        for name in shadowed:
+            module.__dict__.pop(name, None)
+        if output is not None and due and self.required and not any(mode.fired[f] for f in self.required):
+            names = ", ".join(getattr(f, "__name__", str(f)) for f in self.required)
+            raise RuntimeError(f"{type(module).__name__}: its forward called none of {names} (it called: "
+                               f"{', '.join(dict.fromkeys(mode.seen)) or 'nothing torch handles'}), so what is to "
+                               "change in them was not applied")
