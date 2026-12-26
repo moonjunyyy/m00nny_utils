@@ -7,6 +7,7 @@ from typing import Union, List, Callable, TypeVar
 from re import Pattern
 from ._hook_handler import _MetaPEFTHandler, module_attribute
 from ..substitution import CallSite
+from ..substitution.meta_tensor import PROMPT, MetaTensor
 # import torch.distributed as dist
 
 _RegEx = Union[str, Pattern, List[Union[str, Pattern]]]
@@ -113,14 +114,18 @@ class _LayerPromptTuning(_MetaPEFTHandler):
                 self.v_proj_bias = _param
         # The attention runs its own forward; the aten op the expression sdpa_op names is answered at the
         # dispatcher (above autograd, before the backend is chosen) with the prompt's halves before the keys
-        # and the values it is given — inside nn.MultiheadAttention's function too, on every backend.
+        # and the values it is given — inside nn.MultiheadAttention's function too, on every backend. A
+        # transformers attention served by the engine's function (meta_attention: rows of a batch in
+        # MetaTensors, computed by flex_attention, no aten op) is answered there instead: the halves go into
+        # slots of position PROMPT before each row's keys.
         self._call_input = None
         _prefix = prompt_fn == 'prefix'
         self._site = CallSite(
             self.attn_module,
+            functions={self.meta_function: self._meta_rule} if _prefix else None,
             ops={self.sdpa_op: self._sdpa_rule} if _prefix else None,
             inputs=self._input_rule,
-            required=(self.sdpa_op,) if _prefix else (),
+            required=(self.sdpa_op, self.meta_function) if _prefix else (),
             due=lambda: self.query_embed is not None,
         )
 
@@ -191,12 +196,16 @@ class _LayerPromptTuning(_MetaPEFTHandler):
     _consume_query = True
     # The aten op answered, by name (re.fullmatch on 'aten::name'): the attention every backend splits.
     sdpa_op = r'aten::scaled_dot_product_attention'
+    # The engine's attention function, by name (torch/inference/attention.py).
+    meta_function = r'meta_attention'
 
     def _input_rule(self, args, kwargs):
-        # The attention's input (batch, tokens, dim) is what the prompt selection reads; prompt_fn 'prompt' puts
-        # the prompts after its tokens (in every argument that is that same tensor: query, key and value of a
-        # self-attention).
-        self._call_input = args[0] if args else None
+        # The attention's input (batch, tokens, dim) is what the prompt selection reads: its first argument, or the
+        # first tensor among its keyword arguments (a transformers attention is called with hidden_states=...);
+        # prompt_fn 'prompt' puts the prompts after its tokens (in every argument that is that same tensor: query,
+        # key and value of a self-attention).
+        self._call_input = args[0] if args else next(
+            (v for v in kwargs.values() if isinstance(v, torch.Tensor)), None)
         if self.prompt_fn != 'prompt' or self.query_embed is None or self._call_input is None:
             return None
         _input = self._call_input
@@ -204,7 +213,8 @@ class _LayerPromptTuning(_MetaPEFTHandler):
         if self._consume_query:
             self._query_embed = None
         _new = torch.cat((_input, prompts.to(_input.dtype)), dim=1)
-        return tuple(_new if a is _input else a for a in args), kwargs
+        return (tuple(_new if a is _input else a for a in args),
+                {k: (_new if v is _input else v) for k, v in kwargs.items()})
 
     def _prefix(self, like):
         # The prompt's halves as keys and values (batch, heads, length, head_dim) of the heads `like` has.
@@ -237,6 +247,18 @@ class _LayerPromptTuning(_MetaPEFTHandler):
         key = torch.cat((pk, key), dim=-2)
         value = torch.cat((pv, value), dim=-2)
         return func(query, key, value, self._pad_mask(attn_mask, pk.shape[-2]), *args, **kwargs)
+
+    def _meta_rule(self, func, module, query, key, value, attention_mask, *args, **kwargs):
+        # the engine's attention on MetaTensors: the prompt's halves in slots of position PROMPT before each row's
+        # keys (every query sees them); other keys are left to the aten rule (func computes them through it)
+        if self.query_embed is None or not isinstance(key, MetaTensor):
+            return func(module, query, key, value, attention_mask, *args, **kwargs)
+        pk, pv = self._prefix(key.padded)
+        marks = key.positions.new_full((key.positions.shape[0], pk.shape[-2]), PROMPT)
+        positions = torch.cat([marks, key.positions], 1)
+        key = MetaTensor(torch.cat([pk, key.padded], -2), positions, key.queries, key.window)
+        value = MetaTensor(torch.cat([pv, value.padded], -2), positions, value.queries, value.window)
+        return func(module, query, key, value, attention_mask, *args, **kwargs)
 
     def _task_specific_selection(self, _input):
         B, N, C = _input.shape

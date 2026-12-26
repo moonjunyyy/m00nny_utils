@@ -14,9 +14,13 @@ position p sees the slots of positions 0 <= k <= p (and k > p - window), and eve
 prompt's slots, fixed at the front of a layer's cache: seen whatever the position and the window). The layers of
 one forward that hold the same positions share one block mask. Where torch has no flex_attention, the product is
 scaled_dot_product_attention with that mask (no softcap).
+
+META is a torch function: a rule active around the attention module's call (a CallSite's functions, by the name
+meta_attention) answers it, as a prompt handler does to put its prefix into the slots of PROMPT.
 """
 import torch
 import torch.nn.functional as F
+from torch.overrides import handle_torch_function, has_torch_function
 
 from ..substitution.meta_tensor import MetaTensor, PROMPT
 
@@ -56,6 +60,9 @@ def _block_mask(key):
 
 
 def meta_attention(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
+    if has_torch_function((query,)):  # a mode around the module's call (a CallSite's rules) may answer it
+        return handle_torch_function(meta_attention, (query,), module, query, key, value, attention_mask,
+                                     dropout=dropout, scaling=scaling, softcap=softcap, **kwargs)
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     if not isinstance(key, MetaTensor):
         return ALL_ATTENTION_FUNCTIONS["sdpa"](module, query, key, value, attention_mask, dropout=dropout,
