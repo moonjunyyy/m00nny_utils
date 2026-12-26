@@ -35,6 +35,7 @@ PyObject* Safetensor_keys     (m00nny::SafetensorObject *self, PyObject *ignored
 PyObject* Safetensor_info     (m00nny::SafetensorObject *self, PyObject *args, PyObject *kwds);
 PyObject* Safetensor_read     (m00nny::SafetensorObject *self, PyObject *args, PyObject *kwds);
 PyObject* Safetensor_get_path (PyObject *self, void *closure);
+PyObject* Safetensor_save     (PyObject *module, PyObject *args, PyObject *kwds);
 
 #ifdef __cplusplus
 }
@@ -69,12 +70,21 @@ static PyTypeObject SafetensorType =
     .tp_new       = PyType_GenericNew,
 };
 
+// The module's functions.
+static PyMethodDef Safetensor_functions[] =
+{
+    {"save", (PyCFunction)(void(*)(void))Safetensor_save, METH_VARARGS | METH_KEYWORDS,
+     "Writes tensors as one .safetensors file."},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
 static PyModuleDef Safetensor_Module =
 {
-    .m_base = PyModuleDef_HEAD_INIT,
-    .m_name = "safetensor",
-    .m_doc  = "Reading .safetensors files into torch tensors",
-    .m_size = -1
+    .m_base    = PyModuleDef_HEAD_INIT,
+    .m_name    = "safetensor",
+    .m_doc     = "Reading .safetensors files into torch tensors, and writing them",
+    .m_size    = -1,
+    .m_methods = Safetensor_functions,
 };
 
 // Types of m00nny_utils.safetensor, added in this order by PyInit_safetensor (safetensor.cpp).

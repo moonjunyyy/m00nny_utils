@@ -1,6 +1,6 @@
 import os
 import torch
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Tuple, Union
 
 _Index = Union[int, slice, Tuple[Union[int, slice], ...]]
 
@@ -33,3 +33,13 @@ class Safetensor:
         device.
         """
         ...
+
+
+def save(path: Union[str, "os.PathLike[str]"], tensors: Mapping[str, torch.Tensor],
+         metadata: Optional[Mapping[str, str]] = None) -> None:
+    """Writes the tensors as one .safetensors file, which Safetensor (and any reader of the format) reads back: the
+    header (keys sorted, "__metadata__" when metadata is given) padded so that the data starts at a multiple of 8,
+    then the tensors' bytes, row-major, in the mapping's order. A tensor on another device, or not contiguous, is
+    copied to host memory first. The file is written as path + ".part" and renamed onto path once whole. The
+    write does not hold the GIL."""
+    ...

@@ -14,17 +14,26 @@ Three layers, each its own:
    Bearer) whose SHA-256 is in the server's keys file, for OpenAI-style clients (Authenticator).
 
 Client speaks JSON and server-sent events over the same channel, for the apps that call a server.
+
+Only the standard library is used: the certificate is read from its DER (the handshake has already checked it
+against the CA), and the token's EdDSA signature is checked by system/ed25519.py.
 """
+import base64
+import binascii
 import hashlib
 import http.client
 import json
 import re
 import ssl
+import time
 from pathlib import Path
 from typing import Iterator, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from . import ed25519
+
 KRB5_PRINCIPAL_OID = "1.3.6.1.5.2.2"  # id-pkinit-san
+SAN_OID = "2.5.29.17"                 # subjectAltName
 NT_PRINCIPAL = 1
 LEEWAY = 5  # seconds of clock skew tolerated, as the site's backends do
 UID = re.compile(r"[A-Za-z0-9._@-]{1,64}")
@@ -43,14 +52,42 @@ def _tlv(tag: int, content: bytes) -> bytes:
 
 
 def _read(der: bytes, at: int = 0):
-    # (tag, content, the index after it)
+    # (tag, content, the index after it); ValueError when the bytes are not a whole DER element there
+    if at + 2 > len(der):
+        raise ValueError("truncated DER")
     tag, n = der[at], der[at + 1]
     at += 2
     if n & 0x80:
         k = n & 0x7F
+        if k == 0 or k > 4 or at + k > len(der):
+            raise ValueError("a DER length that is not definite")
         n = int.from_bytes(der[at:at + k], "big")
         at += k
+    if at + n > len(der):
+        raise ValueError("truncated DER")
     return tag, der[at:at + n], at + n
+
+
+def _items(der: bytes):
+    # (tag, content) of each element of a constructed value's content
+    at = 0
+    while at < len(der):
+        tag, content, at = _read(der, at)
+        yield tag, content
+
+
+def _oid(dotted: str) -> bytes:
+    # the content octets of an OBJECT IDENTIFIER
+    arcs = [int(a) for a in dotted.split(".")]
+    out = bytearray([40 * arcs[0] + arcs[1]])
+    for arc in arcs[2:]:
+        chunk = [arc & 0x7F]
+        arc >>= 7
+        while arc:
+            chunk.append(0x80 | (arc & 0x7F))
+            arc >>= 7
+        out += bytes(reversed(chunk))
+    return bytes(out)
 
 
 def encode_principal(principal: str, name_type: int = NT_PRINCIPAL) -> bytes:
@@ -108,18 +145,33 @@ def client_context(ca: str, cert: Optional[str] = None, key: Optional[str] = Non
 
 
 def certificate_principal(der: bytes) -> Optional[str]:
-    """The Kerberos principal of a certificate (DER): its id-pkinit-san otherName, None without one."""
-    from cryptography import x509
-    from cryptography.x509.oid import ObjectIdentifier
+    """The Kerberos principal of a certificate (DER): its id-pkinit-san otherName, None without one.
 
-    cert = x509.load_der_x509_certificate(der)
-    try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except x509.ExtensionNotFound:
-        return None
-    for name in san.get_values_for_type(x509.OtherName):
-        if name.type_id == ObjectIdentifier(KRB5_PRINCIPAL_OID):
-            return decode_principal(name.value)
+    Certificate = SEQUENCE {tbsCertificate, ...}; the extensions are the tbsCertificate's [3]; the subjectAltName's
+    extnValue (an OCTET STRING, after an optional critical BOOLEAN) holds GeneralNames, whose otherName [0] is
+    SEQUENCE-like: type-id OID, then the value in its [0] wrapper (RFC 5280 4.1, 4.2.1.6)."""
+    tag, cert, _ = _read(der)
+    tag_tbs, tbs, _ = _read(cert)
+    if tag != 0x30 or tag_tbs != 0x30:
+        raise ValueError("not a certificate")
+    for tag, extensions in _items(tbs):
+        if tag != 0xA3:
+            continue
+        _, sequence, _ = _read(extensions)
+        for _, extension in _items(sequence):
+            fields = list(_items(extension))
+            if fields[0] != (0x06, _oid(SAN_OID)):
+                continue
+            if fields[-1][0] != 0x04:
+                raise ValueError("a subjectAltName without its value")
+            _, names, _ = _read(fields[-1][1])
+            for tag_name, name in _items(names):
+                if tag_name != 0xA0:  # otherName
+                    continue
+                tag_oid, oid, at = _read(name)
+                if tag_oid == 0x06 and oid == _oid(KRB5_PRINCIPAL_OID):
+                    return decode_principal(name[at:])
+            return None
     return None
 
 
@@ -143,9 +195,70 @@ class AuthError(Exception):
         self.status = status
 
 
-def load_public_key(path: str):
-    from cryptography.hazmat.primitives.serialization import load_pem_public_key
-    return load_pem_public_key(Path(path).read_bytes())
+def load_public_key(key) -> bytes:
+    """The SSO's Ed25519 public key as its 32 bytes: from a PEM file's path (the site's sso-public.pem), from the
+    PEM itself, or the 32 bytes as they are."""
+    if isinstance(key, (str, Path)):
+        key = Path(key).read_bytes()
+    key = bytes(key)
+    return key if len(key) == 32 else ed25519.public_key_from_pem(key)
+
+
+class TokenError(ValueError):
+    pass
+
+
+_B64URL = re.compile(r"[A-Za-z0-9_-]*")
+
+
+def _b64url(part: str) -> bytes:
+    try:
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+    except (binascii.Error, ValueError) as e:
+        raise TokenError("a part that is not base64url") from e
+
+
+def verify_token(token: str, public_key: bytes, audience: str, issuer: str, leeway: float = LEEWAY,
+                 now: Optional[float] = None) -> dict:
+    """The claims of the site's sign-in token, a JWS in compact form (RFC 7515) signed with EdDSA (RFC 8037),
+    checked as the site's backends check it (src/portal/tokens.py: pyjwt with algorithms ["EdDSA"], the audience,
+    the issuer, the leeway, and exp, iat, sub, aud, iss required): the signature; exp after now - leeway; iat, and
+    nbf when there is one, not after now + leeway; aud this audience (or a list holding it); iss the issuer; sub a
+    string. TokenError says what failed."""
+    parts = token.split(".")
+    if len(parts) != 3 or not all(_B64URL.fullmatch(part) for part in parts):
+        raise TokenError("not a JWS in compact form")
+    try:
+        header, claims = json.loads(_b64url(parts[0])), json.loads(_b64url(parts[1]))
+    except ValueError as e:
+        raise TokenError(f"a part that is not JSON: {e}") from e
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise TokenError("the header and the claims are JSON objects")
+    if header.get("alg") != "EdDSA":
+        raise TokenError(f"the algorithm {header.get('alg')!r} is not allowed")
+    if "crit" in header:
+        raise TokenError("critical header parameters are not understood here")
+    if not ed25519.verify(public_key, f"{parts[0]}.{parts[1]}".encode("ascii"), _b64url(parts[2])):
+        raise TokenError("the signature does not verify")
+    for name in ("exp", "iat", "sub", "aud", "iss"):
+        if name not in claims:
+            raise TokenError(f'the token has no "{name}" claim')
+    for name in ("exp", "iat", "nbf"):
+        if name in claims and (isinstance(claims[name], bool) or not isinstance(claims[name], (int, float))):
+            raise TokenError(f'"{name}" is not a number')
+    now = time.time() if now is None else now
+    if claims["exp"] <= now - leeway:
+        raise TokenError("the token has expired")
+    if claims["iat"] > now + leeway or claims.get("nbf", now) > now + leeway:
+        raise TokenError("the token is not yet valid")
+    audiences = [claims["aud"]] if isinstance(claims["aud"], str) else claims["aud"]
+    if not isinstance(audiences, list) or audience not in audiences:
+        raise TokenError(f"the token is not for {audience!r}")
+    if claims["iss"] != issuer:
+        raise TokenError(f"the token is not from {issuer!r}")
+    if not isinstance(claims["sub"], str):
+        raise TokenError('"sub" is not a string')
+    return claims
 
 
 class Authenticator:
@@ -156,7 +269,7 @@ class Authenticator:
     def __init__(self, audience: str, issuer: Optional[str] = None, public_key=None, acting_for=(),
                  api_keys: Optional[str] = None):
         self.audience, self.issuer = audience, issuer
-        self.public_key = load_public_key(public_key) if isinstance(public_key, (str, Path)) else public_key
+        self.public_key = None if public_key is None else load_public_key(public_key)
         if self.public_key is not None and not issuer:
             raise ValueError("the site's tokens are checked against their issuer: give it")
         self.acting_for = frozenset(acting_for)
@@ -173,12 +286,9 @@ class Authenticator:
         if token:
             if self.public_key is None:
                 raise AuthError(401, "this server takes no sign-in tokens")
-            import jwt
             try:
-                claims = jwt.decode(token, self.public_key, algorithms=["EdDSA"], audience=self.audience,
-                                    issuer=self.issuer, leeway=LEEWAY,
-                                    options={"require": ["exp", "iat", "sub", "aud", "iss"]})
-            except jwt.PyJWTError as e:
+                claims = verify_token(token, self.public_key, self.audience, self.issuer)
+            except TokenError as e:
                 raise AuthError(401, f"sign-in token refused: {e}") from e
             return Identity(_uid(str(claims["sub"])), "token", caller)
         acting = headers.get("X-Acting-For")

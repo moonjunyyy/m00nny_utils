@@ -14,6 +14,9 @@ Writing to disk does not hold the engine: a session pushed out is copied to host
 stream of its own, into pinned memory) and a writer thread waits for the copy and writes the file. The device
 memory is free for reuse once the copy has read it; a session used again before its file is written comes back
 from that host copy.
+
+The files are .safetensors files, written and read by m00nny_utils' own C++ (m00nny_utils.safetensor: save, and
+Safetensor's read), neither holding the GIL.
 """
 import itertools
 import os
@@ -233,8 +236,8 @@ class KVStore:
         return out, event
 
     def _write(self, path, tensors):
-        from safetensors.torch import save_file
-        save_file({str(i): t for i, t in enumerate(tensors)}, path)
+        from ...safetensor import save  # the file is under its name only once whole
+        save(path, {str(i): t for i, t in enumerate(tensors)})
 
     def _write_loop(self):
         while True:
@@ -276,9 +279,10 @@ class KVStore:
                     os.remove(s.path)
                 self.from_pending += 1
             else:
-                from safetensors.torch import load_file
-                loaded = load_file(s.path, device=str(self.device))
-                tensors = [loaded[str(i)] for i in range(len(loaded))]
+                from ...safetensor import Safetensor
+                file = Safetensor(s.path)
+                tensors = [file.read(str(i), device=self.device) for i in range(len(file.keys()))]
+                del file
                 os.remove(s.path)
             for (h, k), t in zip(_slots(s.cache), tensors):
                 _set(h, k, t)
