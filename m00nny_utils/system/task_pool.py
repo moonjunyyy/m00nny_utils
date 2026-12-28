@@ -128,6 +128,27 @@ class _Task_Pool:
                         self.__queue_cv.notify()
                     return None
 
+    def is_worker(self) -> bool:
+        return threading.get_ident() in self.__workers
+
+    def help(self, task) -> None:
+        """What a worker does while it waits for `task`: the work that is queued. Workers that only waited, each for
+        tasks still in the queue, would leave nobody to do these."""
+        _worker = self.__workers[threading.get_ident()]
+        _own = _worker.local.current_thread
+        while not task.done.is_set():
+            with self.__queue_cv:
+                self.__task_queue.sort()
+                _next = self.__task_queue.pop(0) if self.__task_queue else None
+            if _next is None:
+                task.done.wait(timeout=0.01)
+                continue
+            _worker.local.current_thread = _next.id
+            try:
+                _next._exec_wrapper()
+            finally:
+                _worker.local.current_thread = _own
+
     def release(self):
         with self.__lock:
             self.ref_count -= 1
@@ -229,6 +250,8 @@ class Task:
             self.done.set()
 
     def join(self):
+        if self.__thread_pool.is_worker():
+            self.__thread_pool.help(self)
         self.done.wait()
         with self.__join_lock:
             if not self.__released:
