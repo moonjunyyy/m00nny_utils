@@ -24,6 +24,9 @@ dependencies = ["torch", "numpy", "requests", "ffmpeg-python", "huggingface-hub"
 #   rocm   AMD ROCm torch; its index path names the ROCm release, the one value to bump by hand
 cpu = ["torch"]
 rocm = ["torch", "triton-rocm; sys_platform == 'linux'"]
+# Windows (m00nny_utils/gtk): PyGObject and pycairo build against the system's GTK 4, which a server has not,
+# so they alone are asked for by name. m00nny_utils/gl needs no package, only the driver's library.
+gtk = ["PyGObject>=3.50", "pycairo"]
 
 [tool.setuptools]
 packages = ["m00nny_utils"]
