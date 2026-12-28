@@ -10,21 +10,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "m00nny-utils"
 version = "1.0.0"
-description = "Personal utilities: system, util, gui and blocks (C++); with [media] the media files; with [ml] datasets, torch (runtime, layers, continual learning, parallel) and the native (C++/CUDA) library."
+description = "Personal utilities: system, util, media files, gui and blocks (C++); with [ml] datasets, torch (runtime, layers, continual learning, parallel) and the native (C++/CUDA) library."
 readme = "readme.md"
 requires-python = ">=3.12"
-# Levels, each holding the ones before it. A name says what is installed; no part is asked for by itself.
-#   (none)  system, gui, blocks and the plain helpers of util (params, configbase, png, progress_bar, signdir ...)
-#   media   + image, video, audio and array files, their augmentations (the program ffmpeg has to be on PATH);
-#             as NumPy arrays. Tensors and torch files need torch, imported only when one is asked for
+# Two levels.
+#   (none)  system, gui, blocks, the media files with their augmentations, and the plain helpers of util
 #   ml      + torch, datasets, util.dataloader, downloads, and the native library (csrc/), built against the
 #             installed torch when the package is first imported
-# A module that imports a package at its top belongs to a level that declares it.
+# A module that imports a package at its top belongs to a level that declares it. What comes from the system is no
+# package: gui wants GTK 4 for its windows, the media files FFmpeg's libraries (5.1 or later), each as a development
+# package that C++ is built against when the part is first imported.
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-media = ["ffmpeg-python"]
-ml = ["m00nny-utils[media]", "torch", "requests", "huggingface-hub", "transformers"]
+ml = ["torch", "requests", "huggingface-hub", "transformers"]
 # ml with a torch that PyPI does not ship, at most one per install (see [tool.uv] conflicts). With ml alone,
 # torch is PyPI's: CUDA builds on Linux, MPS on macOS arm64.
 #   cpu    CPU-only torch on Linux
@@ -39,6 +38,7 @@ include-package-data = false
 [tool.setuptools.package-data]
 # Python sources of every subpackage, and the sources the import-time native build compiles.
 "m00nny_utils" = ["**/*.py", "**/*.pyi", "py.typed", "CMakeLists.txt",
+                  "media/CMakeLists.txt", "media/csrc/*.h", "media/csrc/*.cpp",
                   "gui/CMakeLists.txt", "gui/csrc/*.h", "gui/csrc/*.cpp",
                   "blocks/CMakeLists.txt", "blocks/csrc/*.h", "blocks/csrc/*.cpp",
                   "csrc/**/*.h", "csrc/**/*.hpp", "csrc/**/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu"]
@@ -47,8 +47,7 @@ include-package-data = false
 "m00nny_utils" = ["CMakeFiles/**", "build/**", "dist/**", "**/release/**", "**/debug/**", "objdir*/**", "**/__pycache__/**", ".venv/**"]
 
 # ---- install ----------------------------------------------------------------------------------
-#   uv sync                 numpy alone
-#   uv sync --extra media   and the media files
+#   uv sync                 without torch
 #   uv sync --extra ml      Linux + NVIDIA: PyPI's CUDA torch, with the import-time native build
 #                           macOS: PyPI's torch with MPS (import with LIBM00NNY_SKIP_NATIVE=1)
 #   uv sync --extra rocm    Linux + AMD (import with LIBM00NNY_SKIP_NATIVE=1)

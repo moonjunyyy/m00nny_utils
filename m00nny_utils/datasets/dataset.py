@@ -8,6 +8,7 @@ from ..util.arrayfile import ArrayImage, read_arrays
 from ..util.download_url import DownloadURL
 from ..util.signdir import get_file_hash
 from ..util.imagefile import Image
+from ..util.mediafile import MediaFileReturnType
 from ..util.videofile import Video
 from ..util.audiofile import Audio
 
@@ -143,7 +144,8 @@ class _MetaDataset(Dataset):
 
     def _open(self, media):
         # A sample is a file path, or (container path, index, ...) for a record of a container.
-        self.samples = [media(*sample) if isinstance(sample, tuple) else media(sample) for sample in self.samples]
+        self.samples = [media(*(sample if isinstance(sample, tuple) else (sample,)), return_type=MediaFileReturnType.PyTorch)
+                        for sample in self.samples]
 
 
 class _MetaImageDataset(_MetaDataset):

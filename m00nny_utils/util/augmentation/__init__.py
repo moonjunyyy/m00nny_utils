@@ -4,6 +4,7 @@ from .augmentation import (
     AudioAugmentation,
     VideoAugmentation,
 )
+from .stream import Stream, filter
 from .compose import Compose
 from .random_select import RandomSelect
 
@@ -28,6 +29,8 @@ __all__ = [
     "VisionAugmentation",
     "AudioAugmentation",
     "VideoAugmentation",
+    "Stream",
+    "filter",
     "Compose",
     "RandomSelect",
     "AddWhiteNoise",

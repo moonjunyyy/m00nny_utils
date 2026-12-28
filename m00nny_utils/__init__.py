@@ -308,8 +308,8 @@ rm -rf objdir
             sys.modules[f"{__name__}.{_name}"] = _member
 
 
-# The native library is part of the ml level: it is a torch extension. Without torch (the base install, or media)
-# there is nothing to build, and system, util, gui and blocks work as they are. With torch it is built and loaded,
+# The native library is part of the ml level: it is a torch extension. Without torch
+# (the base install) there is nothing to build, and system, util, media, gui and blocks work as they are. With torch it is built and loaded,
 # unless LIBM00NNY_SKIP_NATIVE=1.
 import os as _os
 from importlib.util import find_spec as _find_spec
