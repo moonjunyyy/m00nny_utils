@@ -1,5 +1,5 @@
-#ifndef LIBM00NNY_BLOCKS_DEVICE_H
-#define LIBM00NNY_BLOCKS_DEVICE_H
+#ifndef LIBM00NNY_DEVICE_H
+#define LIBM00NNY_DEVICE_H
 
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace m00nny::blocks {
+namespace m00nny::device {
 
 /* What a kernel is given: a buffer or a number, as the bytes the driver wants. */
 struct Argument
@@ -35,8 +35,8 @@ public:
 };
 
 /*
-A graphics card as the solver needs it. One engine uses one Device object, from one thread at a time; what is slow to
-make (the context, the compiled kernels) is shared between them.
+A graphics card as the extensions of this library use it (blocks, waves). One piece of work uses one Device object, from one
+thread at a time; what is slow to make (the context, the compiled kernels) is shared between them.
 */
 class Device
 {
@@ -54,8 +54,33 @@ std::unique_ptr<Device> open_cuda(bool single);
 std::string opencl_name();
 std::string cuda_name();
 
-// The kernels, one text for both compilers; REAL is defined for it (float, double).
+/* OpenCL and CUDA there are here, each by the name of its device or why there is none. */
+struct Found { std::string kind, name, why; };
+std::vector<Found> devices();
+
+std::unique_ptr<Device> open(const std::string& name, bool single);     // "opencl", "cuda"
+std::string cuda_ptx(bool single);     // by NVRTC alone: shows that they compile where there is no card
+
+/* The kernels of the extension, which gives this: KERNEL_WORDS and its own text, one for both compilers. */
 extern const char* const KERNELS;
+
+/* What the text may use beside REAL (float, double), WIDE (REAL has 64 bits), KERNEL, GLOBAL and AT, the number of the
+   thread. A kernel's first argument is how many there are to be: threads past it (the last group is filled up) do nothing. */
+#define KERNEL_WORDS R"(
+#if defined(__CUDACC__)
+#define KERNEL extern "C" __global__ void
+#define GLOBAL
+#define AT ((long)blockIdx.x * blockDim.x + threadIdx.x)
+#else
+#pragma OPENCL FP_CONTRACT ON
+#if WIDE
+#pragma OPENCL EXTENSION cl_khr_fp64 : enable
+#endif
+#define KERNEL __kernel void
+#define GLOBAL __global
+#define AT ((long)get_global_id(0))
+#endif
+)"
 
 /* A library found at run time. */
 class Library
@@ -69,5 +94,5 @@ private:
     std::string what;
 };
 
-} // namespace m00nny::blocks
-#endif // LIBM00NNY_BLOCKS_DEVICE_H
+} // namespace m00nny::device
+#endif // LIBM00NNY_DEVICE_H

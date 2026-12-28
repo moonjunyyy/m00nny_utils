@@ -14,7 +14,7 @@ description = "Personal utilities: system, util, media files, gui and blocks (C+
 readme = "readme.md"
 requires-python = ">=3.12"
 # Two levels.
-#   (none)  system, gui, blocks, the media files with their augmentations, and the plain helpers of util
+#   (none)  system, gui, blocks, waves, the media files with their augmentations, and the plain helpers of util
 #   ml      + torch, datasets, util.dataloader, downloads, and the native library (csrc/), built against the
 #             installed torch when the package is first imported
 # A module that imports a package at its top belongs to a level that declares it. What comes from the system is no
@@ -40,6 +40,8 @@ include-package-data = false
 "m00nny_utils" = ["**/*.py", "**/*.pyi", "py.typed", "CMakeLists.txt",
                   "media/CMakeLists.txt", "media/csrc/*.h", "media/csrc/*.cpp",
                   "gui/CMakeLists.txt", "gui/csrc/*.h", "gui/csrc/*.cpp",
+                  "device/*.cmake", "device/*.h", "device/*.cpp",
+                  "waves/CMakeLists.txt", "waves/csrc/*.h", "waves/csrc/*.cpp",
                   "blocks/CMakeLists.txt", "blocks/csrc/*.h", "blocks/csrc/*.cpp",
                   "csrc/**/*.h", "csrc/**/*.hpp", "csrc/**/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu"]
 

@@ -1,15 +1,13 @@
+#include "device/crew.h"
 #include "engine.h"
 #include "lanes.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <condition_variable>
 #include <cstring>
 #include <functional>
-#include <mutex>
 #include <stdexcept>
-#include <thread>
 
 /*
 The processor's engine. There are two ways to use the lanes of a vector register, and a block goes the cheaper one:
@@ -20,93 +18,11 @@ The loops themselves are in lanes.cpp.
 */
 namespace m00nny::blocks {
 
+using device::Crew;
+
 namespace {
 
 constexpr int BYTES = LANE_BYTES;
-
-template <typename R>
-struct Aligned
-{
-    std::unique_ptr<R[], void (*)(void*)> data{nullptr, std::free};
-    std::size_t size = 0;
-    Aligned() = default;
-    explicit Aligned(std::size_t count) : size(count)
-    {
-        const std::size_t bytes = (count * sizeof(R) + BYTES - 1) / BYTES * BYTES;
-        void* place = std::aligned_alloc(BYTES, std::max<std::size_t>(bytes, BYTES));
-        if (!place) throw std::bad_alloc();
-        std::memset(place, 0, bytes);
-        data.reset(static_cast<R*>(place));
-    }
-    R* get() const { return data.get(); }
-};
-
-/* Threads that wait for work; `run` gives every one, and the caller, the same function with its own number. */
-class Crew
-{
-public:
-    explicit Crew(int size) : size(std::max(size, 1))
-    {
-        for (int i = 1; i < this->size; i++) threads.emplace_back([this, i] { wait(i); });
-    }
-    ~Crew()
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            stopping = true;
-            turn++;
-        }
-        begin.notify_all();
-        for (std::thread& thread : threads) thread.join();
-    }
-    void run(const std::function<void(int)>& next)
-    {
-        if (size > 1)
-        {
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                work = &next;
-                left = size - 1;
-                turn++;
-            }
-            begin.notify_all();
-        }
-        next(0);
-        if (size > 1)
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            end.wait(lock, [this] { return left == 0; });
-        }
-    }
-    const int size;
-
-private:
-    void wait(int number)
-    {
-        std::uint64_t seen = 0;
-        while (true)
-        {
-            const std::function<void(int)>* now;
-            {
-                std::unique_lock<std::mutex> lock(mutex);
-                begin.wait(lock, [&] { return turn != seen; });
-                seen = turn;
-                if (stopping) return;
-                now = work;
-            }
-            (*now)(number);
-            std::lock_guard<std::mutex> lock(mutex);
-            if (--left == 0) end.notify_one();
-        }
-    }
-    std::vector<std::thread> threads;
-    std::mutex mutex;
-    std::condition_variable begin, end;
-    const std::function<void(int)>* work = nullptr;
-    std::uint64_t turn = 0;
-    int left = 0;
-    bool stopping = false;
-};
 
 /* A block matrix ready to be multiplied: its entries in groups of one block each, each block laid out for its way. */
 template <typename R>
@@ -140,8 +56,8 @@ public:
                 i += some;
             }
         }
-        strip_bank = Aligned<R>(strip_space);
-        whole_bank = Aligned<R>(whole_space);
+        strip_bank = device::Aligned<R>(strip_space);
+        whole_bank = device::Aligned<R>(whole_space);
         std::size_t strips_done = 0, whole_done = 0;
         for (const Group& group : groups)
         {
@@ -248,10 +164,10 @@ private:
     }
 
     const int height, width, row_stride, column_stride, strip_count;
-    Aligned<R> strip_bank, whole_bank;
+    device::Aligned<R> strip_bank, whole_bank;
     std::vector<Entry> entries;
     std::vector<Group> groups;
-    mutable std::vector<Aligned<R>> scratch, partial;
+    mutable std::vector<device::Aligned<R>> scratch, partial;
 };
 
 template <typename R>
@@ -263,7 +179,7 @@ public:
         for (const BlockMatrix& matrix : from) factors.emplace_back(matrix, crew.size);
         for (const auto& factor : factors) between.emplace_back(static_cast<std::size_t>(factor.rows) * 2);
         basis.reserve(static_cast<std::size_t>(restart) + 1);
-        w = Aligned<R>(static_cast<std::size_t>(n) * 2);
+        w = device::Aligned<R>(static_cast<std::size_t>(n) * 2);
     }
 
     void start(const std::vector<Complex>& first, double scale) override
@@ -360,8 +276,8 @@ private:
     Crew crew;
     const std::int64_t n;
     std::vector<Factor<R>> factors;
-    std::vector<Aligned<R>> between, basis;
-    Aligned<R> w;
+    std::vector<device::Aligned<R>> between, basis;
+    device::Aligned<R> w;
     std::vector<std::vector<double>> gathered;
 };
 
@@ -379,7 +295,7 @@ std::vector<Complex> multiply(const BlockMatrix& matrix, const std::vector<Compl
 {
     Crew crew(threads);
     const Factor<double> factor(matrix, crew.size);
-    Aligned<double> from(x.size() * 2), to(static_cast<std::size_t>(matrix.rows) * 2);
+    device::Aligned<double> from(x.size() * 2), to(static_cast<std::size_t>(matrix.rows) * 2);
     for (std::size_t i = 0; i < x.size(); i++) from.get()[i] = x[i].real(), from.get()[i + x.size()] = x[i].imag();
     factor.apply(from.get(), to.get(), crew);
     std::vector<Complex> y(static_cast<std::size_t>(matrix.rows));

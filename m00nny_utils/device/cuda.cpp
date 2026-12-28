@@ -1,5 +1,4 @@
 #include "device.h"
-#include "engine.h"
 
 #include <cstdlib>
 #include <map>
@@ -10,7 +9,7 @@
 CUDA through the driver's library (libcuda), the kernels compiled by NVRTC (libnvrtc, of the toolkit or of the wheels
 torch brings): neither nvcc nor a header at build time. Only what is used is declared here.
 */
-namespace m00nny::blocks {
+namespace m00nny::device {
 
 namespace {
 
@@ -49,7 +48,7 @@ struct Compiler
     std::string ptx(bool single, const std::string& architecture) const
     {
         void* program = nullptr;
-        if (const int error = CreateProgram(&program, KERNELS, "blocks.cu", 0, nullptr, nullptr))
+        if (const int error = CreateProgram(&program, KERNELS, "kernels.cu", 0, nullptr, nullptr))
             throw std::runtime_error(std::string("NVRTC: ") + GetErrorString(error));
         const std::string target = "--gpu-architecture=" + architecture;
         std::vector<const char*> options{single ? "-DREAL=float" : "-DREAL=double"};
@@ -221,4 +220,4 @@ std::unique_ptr<Device> open_cuda(bool single) { return std::make_unique<CudaDev
 std::string cuda_name() { return shared().name; }
 std::string cuda_ptx(bool single) { return compiler().ptx(single, ""); }
 
-} // namespace m00nny::blocks
+} // namespace m00nny::device

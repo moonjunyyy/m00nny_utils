@@ -1,4 +1,4 @@
-#include "device.h"
+#include "device/device.h"
 #include "engine.h"
 
 #include <algorithm>
@@ -6,24 +6,7 @@
 #include <numeric>
 #include <stdexcept>
 
-#include <dlfcn.h>
-
-namespace m00nny::blocks {
-
-const char* const KERNELS = R"(
-#if defined(__CUDACC__)
-#define KERNEL extern "C" __global__ void
-#define GLOBAL
-#define AT ((long)blockIdx.x * blockDim.x + threadIdx.x)
-#else
-#pragma OPENCL FP_CONTRACT ON
-#if WIDE
-#pragma OPENCL EXTENSION cl_khr_fp64 : enable
-#endif
-#define KERNEL __kernel void
-#define GLOBAL __global
-#define AT ((long)get_global_id(0))
-#endif
+const char* const m00nny::device::KERNELS = KERNEL_WORDS R"(
 // count comes first everywhere: threads past it (the last group is filled up) have nothing to do.
 
 KERNEL fill_zero(long count, GLOBAL REAL* y)
@@ -109,21 +92,11 @@ KERNEL keep(long count, GLOBAL const REAL* w, REAL scale, GLOBAL REAL* basis, lo
 }
 )";
 
-// ── Library ──────────────────────────────────────────────────────────────
+namespace m00nny::blocks {
 
-Library::Library(const std::vector<std::string>& names, const char* what) : what(what)
-{
-    for (const std::string& name : names)
-        if ((handle = dlopen(name.c_str(), RTLD_LAZY | RTLD_LOCAL))) return;
-    throw std::runtime_error("there is no " + this->what + " here (" + names.front() + ")");
-}
+using namespace device;
 
-void* Library::symbol(const char* name) const
-{
-    void* found = dlsym(handle, name);
-    if (!found) throw std::runtime_error(what + " has no " + name);
-    return found;
-}
+
 
 // ── the engine on a device ───────────────────────────────────────────────
 
@@ -297,26 +270,9 @@ private:
 
 std::unique_ptr<Engine> device_engine(const std::string& name, const std::vector<BlockMatrix>& factors, int restart, bool single)
 {
-    std::unique_ptr<Device> device;
-    if (name == "opencl") device = open_opencl(single);
-    else if (name == "cuda") device = open_cuda(single);
-    else throw std::invalid_argument("no device is called " + name + ": cpu, opencl or cuda");
+    std::unique_ptr<Device> device = device::open(name, single);
     if (single) return std::make_unique<DeviceEngine<float>>(std::move(device), factors, restart);
     return std::make_unique<DeviceEngine<double>>(std::move(device), factors, restart);
-}
-
-std::vector<Found> devices()
-{
-    std::vector<Found> all;
-    const struct { const char* kind; std::string (*name)(); } kinds[] = {{"opencl", opencl_name}, {"cuda", cuda_name}};
-    for (const auto& one : kinds)
-    {
-        Found found{one.kind, "", ""};
-        try { found.name = one.name(); }
-        catch (const std::exception& error) { found.why = error.what(); }
-        all.push_back(found);
-    }
-    return all;
 }
 
 } // namespace m00nny::blocks

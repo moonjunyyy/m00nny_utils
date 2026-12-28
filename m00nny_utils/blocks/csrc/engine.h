@@ -62,11 +62,5 @@ template <typename R>
 std::unique_ptr<Engine> cpu_engine(const std::vector<BlockMatrix>& factors, int restart, int threads);
 std::unique_ptr<Engine> device_engine(const std::string& device, const std::vector<BlockMatrix>& factors, int restart, bool single);
 
-// "opencl: name", "cuda: name", for what would be used; empty when there is none, and then why
-struct Found { std::string kind, name, why; };
-std::vector<Found> devices();
-// The kernels as PTX, by NVRTC alone: shows that they compile where there is no GPU.
-std::string cuda_ptx(bool single);
-
 } // namespace m00nny::blocks
 #endif // LIBM00NNY_BLOCKS_ENGINE_H

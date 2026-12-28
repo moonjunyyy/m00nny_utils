@@ -1,0 +1,44 @@
+#include "device.h"
+
+#include <stdexcept>
+
+#include <dlfcn.h>
+
+namespace m00nny::device {
+
+Library::Library(const std::vector<std::string>& names, const char* what) : what(what)
+{
+    for (const std::string& name : names)
+        if ((handle = dlopen(name.c_str(), RTLD_LAZY | RTLD_LOCAL))) return;
+    throw std::runtime_error("there is no " + this->what + " here (" + names.front() + ")");
+}
+
+void* Library::symbol(const char* name) const
+{
+    void* found = dlsym(handle, name);
+    if (!found) throw std::runtime_error(what + " has no " + name);
+    return found;
+}
+
+std::unique_ptr<Device> open(const std::string& name, bool single)
+{
+    if (name == "opencl") return open_opencl(single);
+    if (name == "cuda") return open_cuda(single);
+    throw std::invalid_argument("no device is called " + name + ": cpu, opencl or cuda");
+}
+
+std::vector<Found> devices()
+{
+    std::vector<Found> all;
+    const struct { const char* kind; std::string (*name)(); } kinds[] = {{"opencl", opencl_name}, {"cuda", cuda_name}};
+    for (const auto& one : kinds)
+    {
+        Found found{one.kind, "", ""};
+        try { found.name = one.name(); }
+        catch (const std::exception& error) { found.why = error.what(); }
+        all.push_back(found);
+    }
+    return all;
+}
+
+} // namespace m00nny::device

@@ -1,7 +1,7 @@
 """Extension modules built on the machine that uses them: at the first import, and again when what they are built from changes.
 
 A module is a folder with a CMakeLists.txt of its own whose target is named as the module and takes PYTHON_INCLUDE
-(gui/, blocks/). It needs a C++20 compiler and CMake. LIBM00NNY_FORCE_REBUILD=1 builds anew, LIBM00NNY_DEBUG=1 builds
+(gui/, media/, blocks/, waves/). It needs a C++20 compiler and CMake. LIBM00NNY_FORCE_REBUILD=1 builds anew, LIBM00NNY_DEBUG=1 builds
 without optimization, as for the rest of the library.
 """
 import fcntl
@@ -17,7 +17,11 @@ import tempfile
 from .signdir import get_file_hash
 
 
-def load_extension(folder, name, sources=("CMakeLists.txt", "csrc", os.path.join("..", "csrc", "common")), **depends):
+_SOURCES = ("CMakeLists.txt", "csrc", os.path.join("..", "csrc", "common"))
+DEVICE_SOURCES = (*_SOURCES, os.path.join("..", "device"))      # of an extension that also works on a card
+
+
+def load_extension(folder, name, sources=_SOURCES, **depends):
     """The module `name` of the package folder `folder`. depends: what else a build rests on, by name (a version, a flag)."""
     _debug = os.environ.get("LIBM00NNY_DEBUG", "0") == "1"
     # a folder for each Python and system: the tree may be shared between machines

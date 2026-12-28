@@ -1,56 +1,11 @@
-#include "common/common.h"
-#include "common/macros.h"
-
-#include <cstring>
-#include <memory>
-#include <stdexcept>
-
+#include "device/python.h"
 #include "engine.h"
 
 using namespace m00nny::blocks;
+using namespace m00nny::device;
 
 /* m00nny_utils.blocks._blocks: what blocks/solver.py calls. */
 namespace {
-
-struct PythonError {};
-
-template <typename F>
-PyObject* guarded(F&& act)
-{
-    try { return act(); }
-    catch (const PythonError&) {}
-    catch (const std::bad_alloc&) { PyErr_NoMemory(); }
-    catch (const std::invalid_argument& error) { PyErr_SetString(PyExc_ValueError, error.what()); }
-    catch (const std::exception& error) { PyErr_SetString(PyExc_RuntimeError, error.what()); }
-    return NULL;
-}
-
-/* An array seen through the buffer protocol: `format` as numpy writes it, rows one after another. */
-struct Array
-{
-    Py_buffer view{};
-    Array(PyObject* object, const char* format, int dimensions)
-    {
-        if (PyObject_GetBuffer(object, &view, PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) throw PythonError();
-        if (std::strcmp(view.format ? view.format : "B", format) == 0 && view.ndim == dimensions) return;
-        PyBuffer_Release(&view);
-        throw std::invalid_argument(std::string("an array of ") + format + " with " + std::to_string(dimensions) + " dimension(s) is needed");
-    }
-    ~Array() { PyBuffer_Release(&view); }
-    Array(const Array&) = delete;
-};
-
-std::vector<Complex> numbers_of(PyObject* object)
-{
-    const Array array(object, "Zd", 1);
-    const auto* first = static_cast<const Complex*>(array.view.buf);
-    return {first, first + array.view.shape[0]};
-}
-
-PyObject* bytes_of(const std::vector<Complex>& numbers)
-{
-    return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(numbers.data()), static_cast<Py_ssize_t>(numbers.size() * sizeof(Complex)));
-}
 
 // (rows, columns, row_stride, column_stride, bank, entries). `kept` holds the banks for as long as they are read.
 BlockMatrix matrix_of(PyObject* item, std::vector<std::unique_ptr<Array>>& kept)
@@ -127,41 +82,12 @@ Blocks_solve
     });
 }
 
-static PyObject*
-Blocks_devices
-(PyObject *, PyObject *)
-{
-    return guarded([]() -> PyObject*
-    {
-        std::vector<Found> all;
-        {
-            const LibM00nnyNoGILScope without;
-            all = devices();
-        }
-        PyObject* list = PyList_New(0);
-        for (const Found& one : all)
-        {
-            PyObject* item = Py_BuildValue("sss", one.kind.c_str(), one.name.c_str(), one.why.c_str());
-            if (!list || !item || PyList_Append(list, item) < 0) { Py_XDECREF(item); Py_XDECREF(list); return NULL; }
-            Py_DECREF(item);
-        }
-        return list;
-    });
-}
-
-static PyObject*
-Blocks_cuda_ptx
-(PyObject *, PyObject *single)
-{
-    return guarded([&] { return PyUnicode_FromString(cuda_ptx(PyObject_IsTrue(single) == 1).c_str()); });
-}
-
 static PyMethodDef Blocks_functions[] =
 {
     {"multiply", (PyCFunction)Blocks_multiply, METH_VARARGS, "A block matrix times a vector, on the processor."},
     {"solve",    (PyCFunction)(void(*)(void))Blocks_solve, METH_VARARGS | METH_KEYWORDS, "x of x - F1 F2 .. x = b: (bytes of x, steps, cycles, what is left over)."},
-    {"devices",  (PyCFunction)Blocks_devices,  METH_NOARGS,  "(kind, name, why not) of OpenCL and CUDA here."},
-    {"cuda_ptx", (PyCFunction)Blocks_cuda_ptx, METH_O,       "The CUDA kernels as PTX, compiled by NVRTC; needs no card."},
+    {"devices",  (PyCFunction)Device_devices,  METH_NOARGS,  "(kind, name, why not) of OpenCL and CUDA here."},
+    {"cuda_ptx", (PyCFunction)Device_cuda_ptx, METH_O,       "The CUDA kernels as PTX, compiled by NVRTC; needs no card."},
     {NULL, NULL, 0, NULL} /* sentinel */
 };
 

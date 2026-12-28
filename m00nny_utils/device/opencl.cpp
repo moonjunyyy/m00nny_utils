@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 /* OpenCL 1.2 through the system's loader (libOpenCL), without its headers: only what is used is declared here. */
-namespace m00nny::blocks {
+namespace m00nny::device {
 
 namespace {
 
@@ -172,4 +172,4 @@ private:
 std::unique_ptr<Device> open_opencl(bool single) { return std::make_unique<ClDevice>(single); }
 std::string opencl_name() { return shared().name; }
 
-} // namespace m00nny::blocks
+} // namespace m00nny::device
