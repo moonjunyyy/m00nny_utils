@@ -32,10 +32,11 @@ include-package-data = false
 [tool.setuptools.package-data]
 # Python sources of every subpackage, and the sources the import-time native build compiles.
 "m00nny_utils" = ["**/*.py", "**/*.pyi", "py.typed", "CMakeLists.txt",
+                  "gui/CMakeLists.txt", "gui/csrc/*.h", "gui/csrc/*.cpp",
                   "csrc/**/*.h", "csrc/**/*.hpp", "csrc/**/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu"]
 
 [tool.setuptools.exclude-package-data]
-"m00nny_utils" = ["CMakeFiles/**", "build/**", "dist/**", "release/**", "debug/**", "objdir*/**", "**/__pycache__/**", ".venv/**"]
+"m00nny_utils" = ["CMakeFiles/**", "build/**", "dist/**", "**/release/**", "**/debug/**", "objdir*/**", "**/__pycache__/**", ".venv/**"]
 
 # ---- install ----------------------------------------------------------------------------------
 #   uv sync --extra native                Linux + NVIDIA: PyPI CUDA torch, with the import-time native build

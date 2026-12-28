@@ -5,7 +5,7 @@
         size: float = param(0.25, low=0.01, high=0.5, step=0.01, label="Size")
         wall: str = param("zero", choices=("zero", "free"), label="Wall")
 
-add_arguments(parser, Settings) gives --size and --wall; gtk.controls.ControlPanel(Settings) gives a slider and a list.
+add_arguments(parser, Settings) gives --size and --wall; gui.window.Window(Settings()) gives a slider and a list.
 """
 import dataclasses
 from dataclasses import dataclass

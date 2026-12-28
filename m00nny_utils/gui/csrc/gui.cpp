@@ -1,0 +1,465 @@
+#include "gui.h"
+
+#include <cstring>
+#include <stdexcept>
+
+using namespace m00nny::gui;
+
+namespace {
+
+/* A reference held for a scope, by a thread that may use Python. */
+struct Ref
+{
+    PyObject* object;
+    explicit Ref(PyObject* owned = nullptr) : object(owned) {}
+    ~Ref() { Py_XDECREF(object); }
+    Ref(const Ref&) = delete;
+    Ref& operator=(const Ref&) = delete;
+    explicit operator bool() const { return object != nullptr; }
+    operator PyObject*() const { return object; }
+};
+
+/* Thrown when a Python exception is already set. */
+struct PythonError {};
+
+PyObject* checked(PyObject* owned)
+{
+    if (!owned) throw PythonError();
+    return owned;
+}
+
+// Runs `act`; a C++ exception becomes a Python one. The return of a failure is `failed`.
+template <typename F, typename R>
+R guarded(R failed, F&& act)
+{
+    try { return act(); }
+    catch (const PythonError&) {}
+    catch (const std::bad_alloc&) { PyErr_NoMemory(); }
+    catch (const std::invalid_argument& error) { PyErr_SetString(PyExc_ValueError, error.what()); }
+    catch (const std::exception& error) { PyErr_SetString(PyExc_RuntimeError, error.what()); }
+    return failed;
+}
+
+std::string text_of(PyObject* object)
+{
+    const char* text = PyUnicode_AsUTF8(object);
+    if (!text) throw PythonError();
+    return text;
+}
+
+std::optional<double> number_of(PyObject* object)
+{
+    if (object == Py_None) return std::nullopt;
+    const double value = PyFloat_AsDouble(object);
+    if (value == -1.0 && PyErr_Occurred()) throw PythonError();
+    return value;
+}
+
+/* An array of numbers seen through the buffer protocol, with its rows one after another. */
+struct Array
+{
+    Py_buffer view{};
+    int parts = 1;          // 2: complex
+    bool wide = true;       // of doubles, else of floats
+
+    Array(PyObject* object, int dimensions)
+    {
+        if (PyObject_GetBuffer(object, &view, PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) throw PythonError();
+        const char* format = view.format ? view.format : "B";
+        if (std::strchr("@=", *format)) format++;
+        if (*format == 'Z') { parts = 2; format++; }
+        wide = *format == 'd';
+        if ((*format != 'd' && *format != 'f') || view.ndim != dimensions)
+        {
+            PyBuffer_Release(&view);
+            throw std::invalid_argument("an array of float or complex numbers with " + std::to_string(dimensions) + " dimension(s) is needed");
+        }
+    }
+    ~Array() { PyBuffer_Release(&view); }
+    Array(const Array&) = delete;
+};
+
+std::shared_ptr<const FieldImage> image_of(PyObject* values)
+{
+    const Array array(values, 2);
+    const int height = static_cast<int>(array.view.shape[0]), width = static_cast<int>(array.view.shape[1]);
+    if (width == 0 || height == 0) throw std::invalid_argument("the field is empty");
+    const LibM00nnyNoGILScope without;
+    return array.wide ? FieldImage::from(static_cast<const double*>(array.view.buf), width, height, array.parts)
+                      : FieldImage::from(static_cast<const float*>(array.view.buf), width, height, array.parts);
+}
+
+std::vector<double> numbers_of(PyObject* values)
+{
+    const Array array(values, 1);
+    if (!array.wide || array.parts != 1) throw std::invalid_argument("a curve is of 64-bit real numbers");
+    const auto* first = static_cast<const double*>(array.view.buf);
+    return {first, first + array.view.shape[0]};
+}
+
+std::vector<Curve> curves_of(PyObject* list)
+{
+    const Ref items(checked(PySequence_Tuple(list)));
+    std::vector<Curve> curves;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++)
+    {
+        PyObject *x, *y;
+        const char* name;
+        const Ref item(checked(PySequence_Tuple(PyTuple_GET_ITEM(items.object, i))));
+        if (!PyArg_ParseTuple(item, "OOs", &x, &y, &name)) throw PythonError();
+        curves.push_back({numbers_of(x), numbers_of(y), name});
+        if (curves.back().x.size() != curves.back().y.size()) throw std::invalid_argument(std::string(name) + ": x and y differ in length");
+    }
+    return curves;
+}
+
+Value value_of(PyObject* object, Control::Kind kind)
+{
+    switch (kind)
+    {
+    case Control::SWITCH: return PyObject_IsTrue(object) == 1;
+    case Control::CHOICE:
+    case Control::INTEGER:
+    {
+        const long value = PyLong_AsLong(object);
+        if (value == -1 && PyErr_Occurred()) throw PythonError();
+        return value;
+    }
+    case Control::REAL: return number_of(object).value_or(0.0);
+    default: return text_of(object);
+    }
+}
+
+PyObject* object_of(const Value& value)
+{
+    if (const bool* b = std::get_if<bool>(&value)) return PyBool_FromLong(*b);
+    if (const long* l = std::get_if<long>(&value)) return PyLong_FromLong(*l);
+    if (const double* d = std::get_if<double>(&value)) return PyFloat_FromDouble(*d);
+    return PyUnicode_FromString(std::get<std::string>(value).c_str());
+}
+
+// (name, label, help, kind, value, low, high, step, choices)
+Control control_of(PyObject* object)
+{
+    const Ref item(checked(PySequence_Tuple(object)));
+    const char *name, *label, *help, *kind;
+    PyObject *value, *low, *high, *step, *choices;
+    if (!PyArg_ParseTuple(item, "ssssOOOOO", &name, &label, &help, &kind, &value, &low, &high, &step, &choices)) throw PythonError();
+    static const struct { const char* name; Control::Kind kind; } kinds[] = {{"switch", Control::SWITCH}, {"choice", Control::CHOICE},
+        {"integer", Control::INTEGER}, {"real", Control::REAL}, {"text", Control::TEXT}};
+    Control control;
+    control.name = name, control.label = label, control.help = help;
+    bool known = false;
+    for (const auto& one : kinds)
+        if (std::strcmp(one.name, kind) == 0) { control.kind = one.kind; known = true; }
+    if (!known) throw std::invalid_argument(std::string("no kind of control is called ") + kind);
+    control.value = value_of(value, control.kind);
+    control.low = number_of(low), control.high = number_of(high), control.step = number_of(step).value_or(0.0);
+    const Ref names(checked(PySequence_Tuple(choices)));
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(names.object); i++) control.choices.push_back(text_of(PyTuple_GET_ITEM(names.object, i)));
+    return control;
+}
+
+/*
+What a call into Python from the window or a worker left behind: said in the status line. An error of the values given
+(ValueError, OSError) is told by its message alone; anything else is a fault of the program and is printed whole too.
+*/
+void tell_error(Window* window)
+{
+    if (!PyErr_Occurred()) return;
+    const bool plain = PyErr_ExceptionMatches(PyExc_ValueError) || PyErr_ExceptionMatches(PyExc_OSError);
+    const Ref error(PyErr_GetRaisedException());
+    const Ref text(PyObject_Str(error));
+    std::string line = text ? PyUnicode_AsUTF8(text) : "";
+    PyErr_Clear();
+    if (!plain) line = std::string(Py_TYPE(error.object)->tp_name) + ": " + line;
+    window->status(line);
+    if (!plain) PyErr_DisplayException(error);
+}
+
+/* A Python callable that any thread may own, call and let go of. */
+std::shared_ptr<PyObject> shared(PyObject* borrowed)
+{
+    return std::shared_ptr<PyObject>(Py_NewRef(borrowed), [](PyObject* object)
+    {
+        if (Py_IsFinalizing()) return;
+        const LibM00nnyGILScope gil;
+        Py_DECREF(object);
+    });
+}
+
+} // namespace
+
+// ── Window ───────────────────────────────────────────────────────────────
+
+int
+Window_init
+(WindowObject *self, PyObject *args, PyObject *kwds)
+{
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", NULL};
+    const char *title, *x_label = "", *y_label = "";
+    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None;
+    WindowOptions options;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOO", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick)) return -1;
+    if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
+    return guarded(-1, [&]
+    {
+        options.title = title, options.x_label = x_label, options.y_label = y_label;
+        if (controls)
+        {
+            const Ref list(checked(PySequence_Tuple(controls)));
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(list.object); i++) options.controls.push_back(control_of(PyTuple_GET_ITEM(list.object, i)));
+        }
+        auto window = std::make_unique<Window>(std::move(options));
+        self->on_change = on_change == Py_None ? NULL : Py_NewRef(on_change);
+        self->on_pick = on_pick == Py_None ? NULL : Py_NewRef(on_pick);
+        // `self` outlives the callbacks: they are only called inside `run`, which its caller holds it for
+        if (self->on_change) window->on_change = [self](const Changes& changes)
+        {
+            const LibM00nnyGILScope gil;
+            const Ref all(PyDict_New());
+            for (const auto& [name, value] : changes)
+            {
+                const Ref object(object_of(value));
+                if (all && object) PyDict_SetItemString(all, name.c_str(), object);
+            }
+            if (!PyErr_Occurred()) const Ref answer(PyObject_CallOneArg(self->on_change, all));
+            tell_error(self->window);
+        };
+        if (self->on_pick) window->on_pick = [self](double x)
+        {
+            const LibM00nnyGILScope gil;
+            const Ref answer(PyObject_CallFunction(self->on_pick, "d", x));
+            tell_error(self->window);
+        };
+        window->on_beat = []            // Ctrl-C, which Python only notes until someone asks
+        {
+            const LibM00nnyGILScope gil;
+            return PyErr_CheckSignals() == 0;
+        };
+        self->window = window.release();
+        return 0;
+    });
+}
+
+int
+Window_traverse
+(WindowObject *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->on_change);
+    Py_VISIT(self->on_pick);
+    return 0;
+}
+
+int
+Window_clear
+(WindowObject *self)
+{
+    Py_CLEAR(self->on_change);
+    Py_CLEAR(self->on_pick);
+    return 0;
+}
+
+void
+Window_dealloc
+(WindowObject *self)
+{
+    PyObject_GC_UnTrack(self);
+    if (Window* window = std::exchange(self->window, nullptr))
+    {
+        const LibM00nnyNoGILScope without;      // its workers may be waiting for Python
+        delete window;
+    }
+    Window_clear(self);
+    Py_TYPE(self)->tp_free(reinterpret_cast<PyObject*>(self));
+}
+
+namespace {
+
+// The body of a method: `act` gets the window; None is returned.
+template <typename F>
+PyObject* with(WindowObject* self, F&& act)
+{
+    if (!self->window) { PyErr_SetString(PyExc_RuntimeError, "the window was not made"); return NULL; }
+    return guarded(static_cast<PyObject*>(NULL), [&]() -> PyObject*
+    {
+        act(*self->window);
+        return Py_NewRef(Py_None);
+    });
+}
+
+} // namespace
+
+PyObject*
+Window_run
+(WindowObject *self, PyObject *)
+{
+    PyObject* done = with(self, [](Window& window)
+    {
+        const LibM00nnyNoGILScope without;
+        window.run();
+    });
+    if (done && PyErr_Occurred()) Py_CLEAR(done);     // a signal's exception, which ended it
+    return done;
+}
+
+PyObject* Window_quit(WindowObject *self, PyObject *) { return with(self, [](Window& w) { w.quit(); }); }
+PyObject* Window_field(WindowObject *self, PyObject *values) { return with(self, [&](Window& w) { w.field(image_of(values)); }); }
+PyObject* Window_curves(WindowObject *self, PyObject *list) { return with(self, [&](Window& w) { w.curves(curves_of(list)); }); }
+PyObject* Window_marker(WindowObject *self, PyObject *x) { return with(self, [&](Window& w) { w.marker(number_of(x)); }); }
+PyObject* Window_status(WindowObject *self, PyObject *text) { return with(self, [&](Window& w) { w.status(text_of(text)); }); }
+PyObject* Window_save(WindowObject *self, PyObject *path) { return with(self, [&](Window& w) { w.save(text_of(path)); }); }
+PyObject* Window_turning(WindowObject *self, PyObject *seconds) { return with(self, [&](Window& w) { w.turning(number_of(seconds).value_or(0.0)); }); }
+PyObject* Window_magnitude(WindowObject *self, PyObject *on) { return with(self, [&](Window& w) { w.magnitude(PyObject_IsTrue(on) == 1); }); }
+
+PyObject*
+Window_show_only
+(WindowObject *self, PyObject *names)
+{
+    return with(self, [&](Window& window)
+    {
+        const Ref list(checked(PySequence_Tuple(names)));
+        std::vector<std::string> all;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(list.object); i++) all.push_back(text_of(PyTuple_GET_ITEM(list.object, i)));
+        window.show_only(std::move(all));
+    });
+}
+
+PyObject*
+Window_set
+(WindowObject *self, PyObject *args, PyObject *kwds)
+{
+    static const char* names[] = {"name", "kind", "value", "tell", NULL};
+    const char *name, *kind;
+    PyObject *value;
+    int tell = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ssO|p", const_cast<char**>(names), &name, &kind, &value, &tell)) return NULL;
+    return with(self, [&](Window& window)
+    {
+        const Control::Kind which = std::strcmp(kind, "switch") == 0 ? Control::SWITCH : std::strcmp(kind, "choice") == 0 ? Control::CHOICE
+            : std::strcmp(kind, "integer") == 0 ? Control::INTEGER : std::strcmp(kind, "real") == 0 ? Control::REAL : Control::TEXT;
+        window.set(name, value_of(value, which), tell != 0);
+    });
+}
+
+PyObject*
+Window_submit
+(WindowObject *self, PyObject *args)
+{
+    const char *worker;
+    PyObject *work;
+    if (!PyArg_ParseTuple(args, "sO", &worker, &work)) return NULL;
+    return with(self, [&](Window& window)
+    {
+        window.submit(worker, [callable = shared(work), &window]
+        {
+            if (Py_IsFinalizing()) return;
+            const LibM00nnyGILScope gil;
+            const Ref answer(PyObject_CallNoArgs(callable.get()));
+            tell_error(&window);
+        });
+    });
+}
+
+PyObject* Window_cancelled(PyObject *, PyObject *) { return PyBool_FromLong(Window::cancelled()); }
+
+PyObject*
+Window_get_status
+(WindowObject *self, void *)
+{
+    return PyUnicode_FromString(self->window ? self->window->status().c_str() : "");
+}
+
+PyObject*
+Window_get_trouble
+(WindowObject *self, void *)
+{
+    return PyUnicode_FromString(self->window ? self->window->trouble().c_str() : "");
+}
+
+// ── without a window ─────────────────────────────────────────────────────
+
+namespace {
+
+template <typename F>
+PyObject* picture(int width, int height, F&& draw)
+{
+    if (width < 1 || height < 1) throw std::invalid_argument("a picture has a width and a height");
+    std::vector<unsigned char> pixels;
+    {
+        const LibM00nnyNoGILScope without;
+        const OffscreenContext context;
+        const Framebuffer target(width, height);
+        const Framebuffer::Bound bound(target);
+        draw();
+        pixels = target.read();
+    }
+    return checked(PyBytes_FromStringAndSize(reinterpret_cast<const char*>(pixels.data()), static_cast<Py_ssize_t>(pixels.size())));
+}
+
+} // namespace
+
+PyObject*
+Gui_render_field
+(PyObject *, PyObject *args, PyObject *kwds)
+{
+    static const char* names[] = {"values", "width", "height", "magnitude", "scale", "phase", NULL};
+    PyObject *values;
+    int width, height, magnitude = 0;
+    float scale = 0.0f, phase = 0.0f;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oii|pff", const_cast<char**>(names), &values, &width, &height, &magnitude, &scale, &phase)) return NULL;
+    return guarded(static_cast<PyObject*>(NULL), [&]
+    {
+        const std::shared_ptr<const FieldImage> image = image_of(values);
+        return picture(width, height, [&]
+        {
+            FieldView view;
+            view.magnitude = magnitude != 0;
+            view.scale = scale;
+            view.set(image);
+            view.draw(width, height, phase);
+            view.release();
+        });
+    });
+}
+
+PyObject*
+Gui_render_curves
+(PyObject *, PyObject *args, PyObject *kwds)
+{
+    static const char* names[] = {"curves", "width", "height", NULL};
+    PyObject *curves;
+    int width, height;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oii", const_cast<char**>(names), &curves, &width, &height)) return NULL;
+    return guarded(static_cast<PyObject*>(NULL), [&]
+    {
+        Plot plot;
+        plot.curves = curves_of(curves);
+        plot.measure();
+        plot.right = static_cast<float>(width), plot.bottom = static_cast<float>(height);
+        return picture(width, height, [&]
+        {
+            PlotView view;
+            view.draw(plot, width, height, 1.0f, {0.15f, 0.15f, 0.15f});
+            view.release();
+        });
+    });
+}
+
+PyMODINIT_FUNC
+PyInit__gui
+(void)
+{
+    if (PyType_Ready(&WindowType) < 0) return NULL;
+    PyObject *m = LibM00nnyCreateModule(&Gui_Module);
+    if (m == NULL) return NULL;
+#ifdef LIBM00NNY_GTK
+    const int windows = 1;
+#else
+    const int windows = 0;
+#endif
+    if (PyModule_AddObjectRef(m, "Window", reinterpret_cast<PyObject*>(&WindowType)) < 0
+        || PyModule_AddObjectRef(m, "HAS_WINDOWS", windows ? Py_True : Py_False) < 0) { Py_DECREF(m); return NULL; }
+    return m;
+}

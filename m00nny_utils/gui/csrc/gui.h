@@ -1,0 +1,102 @@
+#ifndef LIBM00NNY_GUI_H
+#define LIBM00NNY_GUI_H
+
+#include "common/common.h"
+#include "common/macros.h"
+
+#include "curves.h"
+#include "field.h"
+#include "window.h"
+
+/* m00nny_utils.gui._gui: what gui/window.py and gui/picture.py call. The work is in the classes of window.h, field.h, curves.h. */
+struct WindowObject
+{
+    PyObject_HEAD
+    m00nny::gui::Window* window;
+    PyObject *on_change, *on_pick;
+};
+
+extern "C" {
+
+int       Window_init        (WindowObject *self, PyObject *args, PyObject *kwds);
+int       Window_traverse    (WindowObject *self, visitproc visit, void *arg);
+int       Window_clear       (WindowObject *self);
+void      Window_dealloc     (WindowObject *self);
+PyObject* Window_run         (WindowObject *self, PyObject *ignored);
+PyObject* Window_quit        (WindowObject *self, PyObject *ignored);
+PyObject* Window_field       (WindowObject *self, PyObject *values);
+PyObject* Window_magnitude   (WindowObject *self, PyObject *on);
+PyObject* Window_turning     (WindowObject *self, PyObject *seconds);
+PyObject* Window_curves      (WindowObject *self, PyObject *list);
+PyObject* Window_marker      (WindowObject *self, PyObject *x);
+PyObject* Window_status      (WindowObject *self, PyObject *text);
+PyObject* Window_save        (WindowObject *self, PyObject *path);
+PyObject* Window_show_only   (WindowObject *self, PyObject *names);
+PyObject* Window_set         (WindowObject *self, PyObject *args, PyObject *kwds);
+PyObject* Window_submit      (WindowObject *self, PyObject *args);
+PyObject* Window_cancelled   (PyObject *ignored, PyObject *none);
+PyObject* Window_get_status  (WindowObject *self, void *closure);
+PyObject* Window_get_trouble (WindowObject *self, void *closure);
+PyObject* Gui_render_field   (PyObject *module, PyObject *args, PyObject *kwds);
+PyObject* Gui_render_curves  (PyObject *module, PyObject *args, PyObject *kwds);
+
+} // extern "C"
+
+static PyMethodDef Window_methods[] =
+{
+    {"run",       (PyCFunction)Window_run,       METH_NOARGS,  "Shows the window until it is closed. By the thread that made it."},
+    {"quit",      (PyCFunction)Window_quit,      METH_NOARGS,  "Ends run. This and the rest may be called from any thread."},
+    {"field",     (PyCFunction)Window_field,     METH_O,       "Shows a field: rows of real or complex numbers, the lowest first; NaN is solid."},
+    {"magnitude", (PyCFunction)Window_magnitude, METH_O,       "Shows the size of the field, or one phase of it."},
+    {"turning",   (PyCFunction)Window_turning,   METH_O,       "Seconds of one turn of the phase; 0 holds it still."},
+    {"curves",    (PyCFunction)Window_curves,    METH_O,       "Shows curves: (x, y, name) each."},
+    {"marker",    (PyCFunction)Window_marker,    METH_O,       "Marks an x on the curves, or None."},
+    {"status",    (PyCFunction)Window_status,    METH_O,       "Says a line under the curves."},
+    {"save",      (PyCFunction)Window_save,      METH_O,       "Writes the window as it looks to a PNG file."},
+    {"show_only", (PyCFunction)Window_show_only, METH_O,       "Hides every control but these."},
+    {"set",       (PyCFunction)(void(*)(void))Window_set, METH_VARARGS | METH_KEYWORDS, "Sets a control; tell: on_change hears of it."},
+    {"submit",    (PyCFunction)Window_submit,    METH_VARARGS, "submit(worker, work): work() runs in the worker's thread, unless a newer one comes first."},
+    {"cancelled", (PyCFunction)Window_cancelled, METH_NOARGS | METH_STATIC, "Inside a worker's work: has a newer one come?"},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyGetSetDef Window_getsetters[] =
+{
+    {"status_line", (getter)Window_get_status,  NULL, "The line of status as it reads now.", NULL},
+    {"trouble",     (getter)Window_get_trouble, NULL, "What keeps something from being drawn; empty when nothing does.", NULL},
+    {NULL} /* sentinel */
+};
+
+static PyTypeObject WindowType =
+{
+    .ob_base      = PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name      = "m00nny_utils.gui._gui.Window",
+    .tp_basicsize = sizeof(WindowObject),
+    .tp_dealloc   = (destructor)Window_dealloc,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    .tp_doc       = "A window of a field, curves and controls.",
+    .tp_traverse  = (traverseproc)Window_traverse,
+    .tp_clear     = (inquiry)Window_clear,
+    .tp_methods   = Window_methods,
+    .tp_getset    = Window_getsetters,
+    .tp_init      = (initproc)Window_init,
+    .tp_new       = PyType_GenericNew,
+};
+
+static PyMethodDef Gui_functions[] =
+{
+    {"render_field",  (PyCFunction)(void(*)(void))Gui_render_field,  METH_VARARGS | METH_KEYWORDS, "A field as RGBA bytes, the top row first, without a window."},
+    {"render_curves", (PyCFunction)(void(*)(void))Gui_render_curves, METH_VARARGS | METH_KEYWORDS, "The lines of curves as RGBA bytes (premultiplied), without a window."},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyModuleDef Gui_Module =
+{
+    .m_base    = PyModuleDef_HEAD_INIT,
+    .m_name    = "_gui",
+    .m_doc     = "OpenGL pictures of fields and curves, and a GTK 4 window of them",
+    .m_size    = -1,
+    .m_methods = Gui_functions,
+};
+
+#endif // LIBM00NNY_GUI_H
