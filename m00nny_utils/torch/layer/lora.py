@@ -13,9 +13,26 @@ weight is reached by name, any matrix a module reads as an attribute can be
 adapted: ``weight`` of an ``nn.Linear``, ``in_proj_weight`` of an
 ``nn.MultiheadAttention``.
 
-Module-replacing form — ``LoRA``, ``LoRAHandle``, ``apply_lora``,
-``get_handle``, further down — is the earlier one, kept for code that calls
-it: it swaps each ``nn.Linear`` for a ``LoRA`` module.
+The module sees the adapted matrix as a ``Delta`` (torch/substitution): its
+F.linear is the module's own weight (a plain tensor, or a Shard or an Int4)
+plus x A B^T, the sum never made.  The handler stands on the module through a
+``CallSite`` (forward hooks): the module's ``forward`` is not replaced.
+
+Adapters per row — ``set_rows(specs)``: each row of the input (its first
+dimension: the sessions of a batch) gets its own adapters, an adapter's name,
+several with weights (the row's change is their weighted sum: linear in the
+adapters), or none.  The adapters of all the rows are concatenated along the
+rank, as ``active`` ones are, and each row weighs the ranks of its own:
+
+    y_b = x_b W^T + scale * ((x_b A_cat) * w_b) B_cat^T,
+
+w_b the row's weight on each rank (0 on the ranks of adapters it does not use).
+``set_rows(None)`` goes back to the active adapters for every row.
+
+Module-handle form — ``apply_lora``, ``get_handle``, ``LoRAHandle``, further
+down — keeps the same layer handler as a submodule of the module it adapts:
+the model's state_dict saves the adapters next to the weights, under the
+weights' own names, and a handle controls them together.
 """
 import re
 from typing import Iterable, Union
@@ -24,6 +41,7 @@ import torch
 import torch.nn as nn
 
 from ._hook_handler import _MetaPEFTHandler
+from ..substitution import CallSite, Delta
 
 # The attention input projections of a ViT: timm (a fused nn.Linear) and
 # torchvision (the in_proj_weight of an nn.MultiheadAttention).
@@ -47,8 +65,9 @@ class _LayerLoRA(_MetaPEFTHandler):
         alpha: int = None,
         names: Iterable[str] = ("base",),
         row_mask: torch.Tensor = None,
+        own: bool = True,
     ):
-        super().__init__(module)
+        super().__init__(module, own=own)
         if weight_name is None:
             weight_name = "weight" if isinstance(module, nn.Linear) \
                 else "in_proj_weight"
@@ -69,7 +88,10 @@ class _LayerLoRA(_MetaPEFTHandler):
         for _n in names:
             self.add_lora(_n)
         self.active = [names[0]]
-        self._original_forward = self.module.forward
+        # adapter name -> (B,) weight of each row (set_rows); None: the active adapters for every row
+        self.rows = None
+        self._site = CallSite(self.module, params={weight_name: self._adapted_weight},
+                              inputs=self._seen)
         self.enable()
 
     @property
@@ -79,24 +101,22 @@ class _LayerLoRA(_MetaPEFTHandler):
     # ── in / out ────────────────────────────────────────────────────────
     def enable(self):
         self._enabled = True
-        self.module.forward = self._adapted_forward
+        self._site.attach()
 
     def disable(self):
         self._enabled = False
-        self.module.forward = self._original_forward
+        self._site.detach()
 
-    def _adapted_forward(self, *args, **kwargs):
+    def _seen(self, args, kwargs):
         if args:
             self._observe(args[0])
-        _weight = self.weight
-        # An instance attribute shadows the registered parameter of the same
-        # name, so the module's own code reads the adapted matrix.
-        self.module.__dict__[self.weight_name] = \
-            _weight + self.delta().to(_weight.dtype)
-        try:
-            return self._original_forward(*args, **kwargs)
-        finally:
-            del self.module.__dict__[self.weight_name]
+
+    def _adapted_weight(self):
+        # what the module reads as its weight for the length of the call: the weight and the active adapters (or
+        # the rows' adapters, set_rows)
+        if self.rows is not None:
+            return Delta(self.weight, self) if self.rows else None
+        return Delta(self.weight, self) if self.active else None
 
     def _observe(self, x):
         """Sees the module's input on every adapted call; unused here."""
@@ -124,6 +144,37 @@ class _LayerLoRA(_MetaPEFTHandler):
     def names(self):
         return list(self._as.keys())
 
+    def set_rows(self, specs):
+        """The adapters of each row of the input (its first dimension) for the calls that follow. `specs` has one
+        entry a row: an adapter's name, a dict of names and weights, {} for none, or None for the active adapters;
+        `specs` None goes back to the active adapters for every row."""
+        if specs is None:
+            self.rows = None
+            return
+        names, rows = [], []
+        for spec in specs:
+            if spec is None:
+                spec = {_n: 1.0 for _n in self.active}
+            elif isinstance(spec, str):
+                spec = {spec: 1.0}
+            else:
+                spec = dict(spec)
+            for _n in spec:
+                if _n not in self._as:
+                    raise KeyError(f"no adapter {_n!r} (the adapters: {list(self._as)})")
+                if _n not in names:
+                    names.append(_n)
+            rows.append(spec)
+        self.rows = {_n: torch.tensor([float(_s.get(_n, 0.0)) for _s in rows], dtype=self._as[_n].dtype,
+                                      device=self._as[_n].device) for _n in names}
+
+    def rank_weights(self):
+        """(B, rank of the adapters factors() gives): each row's weight on each of their ranks, while set_rows is
+        in force; None otherwise."""
+        if self.rows is None:
+            return None
+        return torch.cat([_w[:, None].expand(-1, self._as[_n].shape[1]) for _n, _w in self.rows.items()], 1)
+
     def set_trainable(self, name: str, down: bool = True, up: bool = True):
         """Only adapter `name` trains; `down` / `up` choose which half."""
         for _n in self._as.keys():
@@ -131,6 +182,8 @@ class _LayerLoRA(_MetaPEFTHandler):
             self._bs[_n].requires_grad = up and _n == name
 
     def delta(self):
+        if self.rows is not None:
+            raise NotImplementedError("adapters per row (set_rows) have no single dense change")
         if not self.active:
             return self.weight.new_zeros(())
         _a = torch.cat([self._as[_n] for _n in self.active], dim=1)
@@ -139,6 +192,16 @@ class _LayerLoRA(_MetaPEFTHandler):
         if self.row_mask is not None:
             _delta = _delta * self.row_mask
         return _delta
+
+    def factors(self):
+        """(A, B, scale, row_mask) of the active adapters: delta() = scale * B A^T (rows masked).  None when
+        a subclass computes delta() its own way: the change is then taken as delta(), dense."""
+        names = list(self.rows) if self.rows is not None else self.active
+        if type(self).delta is not _LayerLoRA.delta or not names:
+            return None
+        _a = torch.cat([self._as[_n] for _n in names], dim=1)
+        _b = torch.cat([self._bs[_n] for _n in names], dim=1)
+        return _a, _b, self.lora_scale, self.row_mask
 
 
 def lora_targets(module: nn.Module, module_names: Iterable[str],
@@ -216,6 +279,11 @@ class LoRAHandler(_MetaPEFTHandler):
         for lora in self.loras:
             lora.activate(name)
 
+    def set_rows(self, specs):
+        """Adapters per row of the input, in every adapted weight (_LayerLoRA.set_rows)."""
+        for lora in self.loras:
+            lora.set_rows(specs)
+
     def add_lora(self, name: str):
         for lora in self.loras:
             lora.add_lora(name)
@@ -228,147 +296,78 @@ class LoRAHandler(_MetaPEFTHandler):
         return self.module(*args, **kwargs)
 
 
-# ── module-replacing form (the earlier one, kept for its callers) ───────
+# ── module-handle form: the adapters kept on the modules they adapt ──────
+
+# The attribute under which an adapted module keeps its layer handler. In the module's state_dict its weight keeps
+# its own name (``q_proj.weight``, what a pretrained checkpoint holds) and the adapters come next to it
+# (``q_proj.lora._as.base``).
+HANDLE_ATTRIBUTE = "lora"
 
 
-class LoRA(nn.Module):
-    def __init__(
-        self,
-        layer: nn.Linear,
-        rank: int,
-        alpha: int = None,
-        name: Union[str, Iterable[str]] = None,
-    ):
-        """
-        Linear Rank Adaptation (LoRA) layer.
-        Args:
-            layer (nn.Linear):
-                The linear layer to apply LoRA.
-
-            rank (int):
-                The rank of the LoRA.
-
-            alpha (int):
-                The alpha value of the LoRA. (default: rank * 2)
-
-            name (Union[str, Iterable[str]]):
-                The name of the LoRA. (default: 'base')
-
-        The LoRA layer is activated by default for the first LoRA.
-        You can activate() or deactivate() the LoRA
-        It is recommended to get the LoRAHandle by use the apply_lora().
-        """
-        super().__init__()
-        self.register_buffer("W", layer.weight.detach().clone())
-        if layer.bias is not None:
-            self.register_buffer("b", layer.bias.detach().clone())
-        else:
-            self.b = None
-        self.rank = rank
-        self.dim_in = layer.weight.shape[1]
-        self.dim_out = layer.weight.shape[0]
-        self.alpha = alpha if alpha is not None else rank
-        self.lora_scale = self.alpha / self.rank
-
-        # If name is None, set the name as 'base'.
-        if name is None:
-            name = ("base",)
-        if isinstance(name, str):
-            name = (name,)
-        self._as = nn.ParameterDict()
-        self._bs = nn.ParameterDict()
-        for n in name:
-            self.add_lora(n)
-        # LoRA is activated by default for the first LoRA.
-        self._active = False
-        self.activate(name[0])
-
-    def reset_parameters(self) -> None:
-        for (_na, _a), (_nb, _b) in zip(self._as.items(), self._bs.items()):
-            nn.init.normal_(_a, 0, 1)
-            nn.init.zeros_(_b)
-
-    def add_lora(self, name: str, active_init: bool = False):
-        self._as[name] = nn.Parameter(
-            torch.randn(self.dim_in, self.rank, requires_grad=True)
-        )
-        self._bs[name] = nn.Parameter(
-            torch.zeros(self.dim_out, self.rank, requires_grad=True)
-        )
-        if active_init:
-            self._lora_a = self._as[name]
-            self._lora_b = self._bs[name]
-
-    def remove_lora(self, name: str):
-        if name in self._as.keys():
-            del self._as[name]
-        if name in self._bs.keys():
-            del self._bs[name]
-
-    def _active_forward(self, x):
-        # (out, rank) @ (rank, in) = (out, in)
-        BA = self._lora_b @ self._lora_a.T
-        # (out, in)
-        BA_plus_W = self.W + BA * self.lora_scale
-        # (batch, in) @ (in, out) = (batch, out)
-        BAx_plus_Wx = x @ BA_plus_W.T
-        if self.b is not None:
-            return BAx_plus_Wx + self.b
-        return BAx_plus_Wx
-
-    def _inactive_forward(self, x):
-        if self.b is not None:
-            return x @ self.W.T + self.b
-        return x @ self.W.T
-
-    def forward(self, x):
-        if self._active:
-            return self._active_forward(x)
-        else:
-            return self._inactive_forward(x)
-
-    def activate(self, name=None):
-        if name is None:
-            name = "base"
-        self._lora_a = self._as[name]
-        self._lora_b = self._bs[name]
-        self._active = True
-        self._active_name = name
-
-    def deactivate(self):
-        self._active = False
-        self._active_name = None
-
-    def extra_repr(self):
-        _repr = ""
-        _repr += f"in_features={self.dim_in},"
-        _repr += f"out_features={self.dim_out}, "
-        _repr += f"rank={self.rank}, alpha={self.alpha}"
-        if self._active:
-            _repr += f", active={self._active_name}, "
-            _repr += f" mode={list(self._as.keys())}"
-        return _repr
+def _under_attention(model: nn.Module):
+    # The modules inside an nn.MultiheadAttention: it reads their weights as matrices and never calls them, so a
+    # call is no place to stand (as in lora_targets).
+    _attentions = [name for name, sub in model.named_modules() if isinstance(sub, nn.MultiheadAttention)]
+    return lambda name: any(name.startswith(_a + ".") for _a in _attentions)
 
 
 class LoRAHandle:
-    def __init__(self, loras: Iterable[LoRA]) -> None:
-        self.loras = loras
+    """The adapters of a model, controlled together: the active adapter, adding and removing one, turning them all
+    off and on, and saving them alone.
+
+    They are submodules of the modules they adapt (apply_lora), so ``model.state_dict()`` saves them with the
+    model and ``load_state_dict`` restores them into a model apply_lora was called on with the same names;
+    ``get_handle`` finds them in a model loaded whole.  ``state_dict()`` / ``load_state_dict()`` of the handle are
+    the adapters' alone, under the model's names."""
+
+    def __init__(self, loras: Iterable[_LayerLoRA], names: Iterable[str] = None) -> None:
+        self.loras = list(loras)
+        self.names = list(names) if names is not None else [str(i) for i in range(len(self.loras))]
 
     def activate(self, name=None):
         for lora in self.loras:
             lora.activate(name)
 
     def deactivate(self):
+        # no adapter active: each module computes with its own weight
         for lora in self.loras:
-            lora.deactivate()
+            lora.active = []
+
+    def set_rows(self, specs):
+        """Adapters per row of the input, in every adapted weight (_LayerLoRA.set_rows)."""
+        for lora in self.loras:
+            lora.set_rows(specs)
 
     def add_lora(self, name: str, active_init: bool = False):
         for lora in self.loras:
-            lora.add_lora(name, active_init)
+            lora.add_lora(name)
+            if active_init:
+                lora.activate(name)
 
     def remove_lora(self, name: str):
         for lora in self.loras:
             lora.remove_lora(name)
+
+    def enable(self):
+        for lora in self.loras:
+            lora.enable()
+
+    def disable(self):
+        for lora in self.loras:
+            lora.disable()
+
+    def state_dict(self):
+        return {f"{name}.{key}": value for name, lora in zip(self.names, self.loras)
+                for key, value in lora.state_dict().items()}
+
+    def load_state_dict(self, state_dict, strict: bool = True):
+        for name, lora in zip(self.names, self.loras):
+            prefix = f"{name}."
+            part = {k[len(prefix):]: v for k, v in state_dict.items() if k.startswith(prefix)}
+            for key in part:  # adapters saved under names this one does not have yet
+                if key.startswith("_as.") and key[4:] not in lora._as:
+                    lora.add_lora(key[4:])
+            lora.load_state_dict(part, strict=strict)
 
 
 def apply_lora(
@@ -390,36 +389,38 @@ def apply_lora(
             The rank of the LoRA.
 
         alpha (int):
-            The alpha value of the LoRA. (default: rank * 2)
+            The alpha value of the LoRA. (default: rank)
 
         module_names (Iterable[str]):
-            The names of the modules to apply LoRA.
+            The names of the modules to apply LoRA (a module whose name contains one).
             If empty, apply to all linear layers.
 
         lora_names (Iterable[str]):
             The names of the applied LoRAs.
             If empty, only one LoRA is applied.
+
+    Each selected nn.Linear keeps its class and its forward; it gets a layer handler (_LayerLoRA) as its submodule
+    ``lora``, active on the first name. Linear layers inside an nn.MultiheadAttention are left out (the attention
+    reads their weights without calling them).
     """
-    _loras = []
     if isinstance(lora_names, str):
-        lora_names = [
-            lora_names,
-        ]
+        lora_names = [lora_names]
     elif len(lora_names) == 0:
         lora_names = ["base"]
-    for name, module in model.named_modules():
-        if isinstance(module, nn.Linear) and (
+    inside = _under_attention(model)
+    names, loras = [], []
+    for name, module in list(model.named_modules()):
+        if isinstance(module, nn.Linear) and not inside(name) and (
             len(module_names) == 0
             or any([module_name in name for module_name in module_names])
         ):
-            _lora = LoRA(module, rank, alpha=alpha, name=lora_names)
-            _loras.append(_lora)
-            _name = name.split(".")
-            _module = model
-            for i in range(len(_name) - 1):
-                _module = _module.__getattr__(_name[i])
-            _module.__setattr__(_name[-1], _lora)
-    return LoRAHandle(_loras)
+            if isinstance(getattr(module, HANDLE_ATTRIBUTE, None), _LayerLoRA):
+                raise ValueError(f"{name} already has a LoRA: get_handle(model) controls it")
+            _lora = _LayerLoRA(module, "weight", rank=rank, alpha=alpha, names=lora_names, own=False)
+            setattr(module, HANDLE_ATTRIBUTE, _lora)
+            names.append(f"{name}.{HANDLE_ATTRIBUTE}" if name else HANDLE_ATTRIBUTE)
+            loras.append(_lora)
+    return LoRAHandle(loras, names)
 
 
 def get_handle(model: nn.Module, module_names: Iterable[str] = []):
@@ -435,11 +436,12 @@ def get_handle(model: nn.Module, module_names: Iterable[str] = []):
             The names of the modules to get the LoRAHandle.
             If empty, get all LoRAHandle.
     """
-    _loras = []
+    names, loras = [], []
     for name, module in model.named_modules():
-        if isinstance(module, LoRA) and (
+        if isinstance(module, _LayerLoRA) and (
             len(module_names) == 0
             or any([module_name in name for module_name in module_names])
         ):
-            _loras.append(module)
-    return LoRAHandle(_loras)
+            names.append(name)
+            loras.append(module)
+    return LoRAHandle(loras, names)
