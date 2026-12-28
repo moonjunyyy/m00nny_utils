@@ -33,6 +33,7 @@ include-package-data = false
 # Python sources of every subpackage, and the sources the import-time native build compiles.
 "m00nny_utils" = ["**/*.py", "**/*.pyi", "py.typed", "CMakeLists.txt",
                   "gui/CMakeLists.txt", "gui/csrc/*.h", "gui/csrc/*.cpp",
+                  "blocks/CMakeLists.txt", "blocks/csrc/*.h", "blocks/csrc/*.cpp",
                   "csrc/**/*.h", "csrc/**/*.hpp", "csrc/**/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu"]
 
 [tool.setuptools.exclude-package-data]
