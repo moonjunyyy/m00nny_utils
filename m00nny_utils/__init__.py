@@ -308,26 +308,26 @@ rm -rf objdir
             sys.modules[f"{__name__}.{_name}"] = _member
 
 
-# U1/U0 split (2026-10-30): the stdlib-only core (system/, util/ formatting, version, ...)
-# needs no native build. LIBM00NNY_SKIP_NATIVE=1 skips the import-time CUDA/libtorch build;
-# unset, behaviour is unchanged.
+# The native library is part of the ml level: it is a torch extension. Without torch (the base install, or media)
+# there is nothing to build, and system, util, gui and blocks work as they are. With torch it is built and loaded,
+# unless LIBM00NNY_SKIP_NATIVE=1.
 import os as _os
-if _os.environ.get("LIBM00NNY_SKIP_NATIVE", "0") != "1":
+from importlib.util import find_spec as _find_spec
+if _os.environ.get("LIBM00NNY_SKIP_NATIVE", "0") != "1" and _find_spec("torch") is not None:
     try:
         import torch as _torch
         if getattr(_torch.version, "cuda", None) is None:
             raise ImportError(
                 f"m00nny_utils: the import-time native build needs a CUDA build of torch, but this torch "
-                f"({_torch.__version__}) has none. On Linux with an NVIDIA GPU, install the 'native' extra "
-                "without a backend extra (uv sync: PyPI's torch is a CUDA build), "
-                "or set LIBM00NNY_SKIP_NATIVE=1 to use the pure-Python core."
+                f"({_torch.__version__}) has none. On Linux with an NVIDIA GPU, install m00nny-utils[ml] "
+                "without cpu or rocm (PyPI's torch is a CUDA build), "
+                "or set LIBM00NNY_SKIP_NATIVE=1 to go without the native library."
             )
         del _torch
         __bootstrap__()
     except ModuleNotFoundError as _e:
         raise ImportError(
             f"m00nny_utils: the import-time native build needs '{_e.name}', which is not installed. "
-            "Install without a backend extra (uv sync, on Linux with an NVIDIA GPU), "
-            "or set LIBM00NNY_SKIP_NATIVE=1 to use the pure-Python core."
+            "Install m00nny-utils[ml], or set LIBM00NNY_SKIP_NATIVE=1 to go without the native library."
         ) from _e
-del _os
+del _os, _find_spec

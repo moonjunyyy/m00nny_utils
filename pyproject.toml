@@ -10,20 +10,27 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "m00nny-utils"
 version = "1.0.0"
-description = "Personal ML utilities on torch: system, util, datasets, torch (runtime, layers, continual learning, parallel) and native (C++/CUDA) parts."
+description = "Personal utilities: system, util, gui and blocks (C++); with [media] the media files; with [ml] datasets, torch (runtime, layers, continual learning, parallel) and the native (C++/CUDA) library."
 readme = "readme.md"
 requires-python = ">=3.12"
-# Everything the package imports: nothing is left to an extra, so `m00nny-utils` alone is a complete
-# install. The import-time native build (csrc/) links against the installed torch.
-dependencies = ["torch", "numpy", "requests", "ffmpeg-python", "huggingface-hub", "transformers"]
+# Levels, each holding the ones before it. A name says what is installed; no part is asked for by itself.
+#   (none)  system, gui, blocks and the plain helpers of util (params, configbase, png, progress_bar, signdir ...)
+#   media   + image, video, audio and array files, their augmentations (the program ffmpeg has to be on PATH);
+#             as NumPy arrays. Tensors and torch files need torch, imported only when one is asked for
+#   ml      + torch, datasets, util.dataloader, downloads, and the native library (csrc/), built against the
+#             installed torch when the package is first imported
+# A module that imports a package at its top belongs to a level that declares it.
+dependencies = ["numpy"]
 
 [project.optional-dependencies]
-# Torch backends PyPI does not ship, at most one per install (see [tool.uv] conflicts). Without one,
+media = ["ffmpeg-python"]
+ml = ["m00nny-utils[media]", "torch", "requests", "huggingface-hub", "transformers"]
+# ml with a torch that PyPI does not ship, at most one per install (see [tool.uv] conflicts). With ml alone,
 # torch is PyPI's: CUDA builds on Linux, MPS on macOS arm64.
 #   cpu    CPU-only torch on Linux
 #   rocm   AMD ROCm torch; its index path names the ROCm release, the one value to bump by hand
-cpu = ["torch"]
-rocm = ["torch", "triton-rocm; sys_platform == 'linux'"]
+cpu = ["m00nny-utils[ml]", "torch"]
+rocm = ["m00nny-utils[ml]", "torch", "triton-rocm; sys_platform == 'linux'"]
 
 [tool.setuptools]
 packages = ["m00nny_utils"]
@@ -40,11 +47,13 @@ include-package-data = false
 "m00nny_utils" = ["CMakeFiles/**", "build/**", "dist/**", "**/release/**", "**/debug/**", "objdir*/**", "**/__pycache__/**", ".venv/**"]
 
 # ---- install ----------------------------------------------------------------------------------
-#   uv sync --extra native                Linux + NVIDIA: PyPI CUDA torch, with the import-time native build
-#   uv sync --extra torch                 macOS: PyPI torch with MPS (import with LIBM00NNY_SKIP_NATIVE=1)
-#   uv sync --extra rocm --extra torch    Linux + AMD (import with LIBM00NNY_SKIP_NATIVE=1)
-#   uv sync --extra cpu --extra torch     Linux, CPU only (import with LIBM00NNY_SKIP_NATIVE=1)
-# add --extra media / --extra datasets / --extra parallel as needed.
+#   uv sync                 numpy alone
+#   uv sync --extra media   and the media files
+#   uv sync --extra ml      Linux + NVIDIA: PyPI's CUDA torch, with the import-time native build
+#                           macOS: PyPI's torch with MPS (import with LIBM00NNY_SKIP_NATIVE=1)
+#   uv sync --extra rocm    Linux + AMD (import with LIBM00NNY_SKIP_NATIVE=1)
+#   uv sync --extra cpu     Linux, CPU only (import with LIBM00NNY_SKIP_NATIVE=1)
+# In a project that uses it: dependencies = ["m00nny-utils[ml]"]
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "rocm" }]]
 

@@ -3,7 +3,6 @@ import gzip
 import json
 import zlib
 import struct
-import torch
 import ffmpeg
 import numpy as np
 from typing import Dict, Hashable, Iterable, Optional, Union
@@ -12,6 +11,7 @@ from .mediafile import (
     _Media,
     _MediaFile,
     _MediaFileManager,
+    _torch,
     PathLike,
     MediaFileReturnType,
     MediaFileDataType,
@@ -124,7 +124,7 @@ def read_safetensors(data: bytes) -> Dict[Hashable, np.ndarray]:
 
 
 def read_torch(data: bytes) -> Dict[Hashable, np.ndarray]:
-    # torch reads its own format; weights_only: tensors and plain containers, nothing else is unpickled.
+    torch = _torch()   # torch reads its own format; weights_only: tensors and plain containers, nothing else is unpickled.
     obj = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if torch.is_tensor(obj):
         obj = (obj,)

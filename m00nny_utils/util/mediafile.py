@@ -1,6 +1,5 @@
 import os
 import numpy as np
-import torch
 from enum import Enum
 from ..system.task_pool import Lock
 from dataclasses import dataclass
@@ -52,15 +51,17 @@ _np_dtype_map = {
     MediaFileDataType.Float32: np.float32,
     MediaFileDataType.Float64: np.float64,
 }
-_torch_dtype_map = {
-    MediaFileDataType.UInt8: torch.uint8,
-    MediaFileDataType.Int8: torch.int8,
-    MediaFileDataType.Int16: torch.int16,
-    MediaFileDataType.Int32: torch.int32,
-    MediaFileDataType.Float16: torch.float16,
-    MediaFileDataType.Float32: torch.float32,
-    MediaFileDataType.Float64: torch.float64,
-}
+
+
+def _torch():
+    """torch, for what is asked for as a tensor: the media themselves need NumPy and ffmpeg alone."""
+    try:
+        import torch
+    except ModuleNotFoundError as e:
+        raise ImportError("m00nny_utils: tensors and torch files need torch, which is not installed: ask for "
+                          "return_type=MediaFileReturnType.NumPy, or install m00nny-utils[ml]") from e
+    return torch
+
 
 class _MediaFile:
     # What a stream of this file is called in a MediaStreamRef ("video", "audio"); set by the subclass.
@@ -149,9 +150,10 @@ class _MediaFile:
         data_type: MediaFileDataType,
         original_dtype: Optional[MediaFileDataType] = MediaFileDataType.UInt8,
         normalize: Optional[Tuple[float, float]] = None,
-    ) -> torch.Tensor:
-        torch_dtype = _torch_dtype_map[data_type]
-        original_dtype = _torch_dtype_map[original_dtype]
+    ) -> "torch.Tensor":
+        torch = _torch()
+        # the types have the same names in torch
+        torch_dtype, original_dtype = getattr(torch, data_type.value), getattr(torch, original_dtype.value)
         # bytearray: torch.frombuffer wants a writable buffer (bytes is not); the result is this tensor's own memory.
         tensor = torch.frombuffer(bytearray(byte_data), dtype=original_dtype)
         tensor = tensor.reshape(shape)

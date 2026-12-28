@@ -1,5 +1,4 @@
 import os
-import torch
 import ffmpeg
 import numpy as np
 from typing import Union, Iterable, Optional, Tuple
