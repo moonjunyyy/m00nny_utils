@@ -167,6 +167,10 @@ class Simulator:
         """(velocity [2][x][y], solid [x][y] or None) that carries specks over the picture, or None."""
         return None
 
+    def specks(self, segments, state):
+        """Their trails [n][5] in the lengths of the picture, where these are not those of Scene.LOW and SIDE."""
+        return segments
+
     def outlines(self, state, settings):
         """Lines that stay over the picture, such as round what stands in it: [n][5] x0, y0, x1, y1, how dark (0 .. 1), or None."""
         return None
@@ -187,6 +191,14 @@ class Simulator:
     def clicked(self, state, settings, x, y):
         """The settings {name: value} that a click on the picture means."""
         return {}
+
+    def dragged(self, tool, a, b, settings):
+        """The settings {name: value} that a drag with a tool means, where it is no line of the scene."""
+        return {}
+
+    def labels(self, state, settings):
+        """[(x, y, words), ..] over the picture, such as the names of what stands there."""
+        return []
 
     def summary(self, group, infos, settings):
         """What a step says of itself under its title; infos: its settings that count now."""
@@ -225,6 +237,14 @@ class Simulator:
         return {"line": f"wall line from {_n(*a)} to {_n(*b)} width {_n(0.032 * self.Scene.SIDE)}",
                 "circle": f"wall circle at {_n(*a)} size {_n(2 * _far)}",
                 "box": f"wall box at {_n(*(a + b) / 2)} size {_n(*np.maximum(np.abs(b - a), 0.015 * self.Scene.SIDE))}"}.get(tool)
+
+    def code(self, tool, a, b, scene):
+        """The line of the script, where the scene is one, that a drag means, or None."""
+        return None
+
+    def pressed(self, name):
+        """The settings {name: value} that a button of the program's own means."""
+        return {}
 
     def erased(self, scene, state, settings, x, y):
         """The number of the line that a click with the eraser takes away, or None."""
@@ -305,7 +325,8 @@ class Simulator:
                 from ..util.png import save_png
                 _view, _scale = self.view(_state, _settings)
                 _picture = self.picture(_state, _settings, self.fineness(_settings)[-1])
-                _drawn = render_field(_picture, _arguments.pixels, _arguments.pixels, _view.size, _scale)
+                _tall, _across = np.shape(_picture)
+                _drawn = render_field(_picture, round(_arguments.pixels * min(1, _across / _tall)), round(_arguments.pixels * min(1, _tall / _across)), _view.size, _scale)
                 _lines = self.outlines(_state, _settings)
                 save_png(_arguments.picture, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(_state, _settings)))
                 print(": ".join(_w for _w in (_view.title + (f" ({_view.unit})" if _view.unit else ""), " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
@@ -416,6 +437,12 @@ class _Program:
             with open(_path, "x", encoding="utf-8") as f:
                 f.write(self.settings.scene)
             self.status(say(f"Saved: {_path}", f"저장함: {_path}"))
+        else:
+            _new = self.simulator.pressed(name)
+            for _name, _value in _new.items():
+                self.set(_name, _value)
+            if _new:
+                self.changed(list(_new))
 
     def filed(self, path):
         _line = self.simulator.line_for(path)
@@ -475,7 +502,13 @@ class _Program:
                 self.set(_name, _value)
             if _new:
                 return self.changed(list(_new))
-        _line = None if _tool is None else self.simulator.drawn(_tool, _a, _b, self.settings)
+        else:
+            _new = {} if _tool is None else self.simulator.dragged(_tool, _a, _b, self.settings)
+            for _name, _value in _new.items():
+                self.set(_name, _value)
+            if _new:
+                return self.changed(list(_new))
+        _line = None if _tool is None else self.simulator.code(_tool, _a, _b, self.scene) if self.simulator.SCRIPT else self.simulator.drawn(_tool, _a, _b, self.settings)
         if _line:
             self.add(_line)
 
@@ -557,6 +590,7 @@ class _Program:
             if self.cancelled():
                 return
         self._outlines = _sim.outlines(_state, _settings)
+        self.labels(_sim.labels(_state, _settings))
         _flow = _sim.flow(_state, _settings)
         if _flow is not None and passed:
             if self._tracers is None:
@@ -569,5 +603,6 @@ class _Program:
         self.status(self._wrong or _sim.report(_state, _settings))
 
     def _lines(self):
-        _all = [_l for _l in (self._outlines, self._tracers and self._tracers.segments(), self._sketch) if _l is not None]
+        _specks = None if self._tracers is None or self.state is None else self.simulator.specks(self._tracers.segments(), self.state)
+        _all = [_l for _l in (self._outlines, _specks, self._sketch) if _l is not None]
         self.segments(np.concatenate(_all) if _all else NOTHING)

@@ -358,6 +358,27 @@ Window_legend
 }
 
 PyObject*
+Window_labels
+(WindowObject *self, PyObject *list)
+{
+    return with(self, [&](Window& w)
+    {
+        const Ref items(checked(PySequence_Tuple(list)));
+        std::vector<Label> all;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++)
+        {
+            Label one;
+            const char* text;
+            const Ref item(checked(PySequence_Tuple(PyTuple_GET_ITEM(items.object, i))));
+            if (!PyArg_ParseTuple(item, "dds", &one.x, &one.y, &text)) throw PythonError();
+            one.text = text;
+            all.push_back(std::move(one));
+        }
+        w.labels(std::move(all));
+    });
+}
+
+PyObject*
 Window_glyph
 (WindowObject *self, PyObject *args)
 {

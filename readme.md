@@ -101,6 +101,7 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 - 장면의 말을 늘리려면 `simulator.scene.Scene` 을 이어 만든다(`SHAPED`, `WORDS`, `FORMULAS`, `lead`, `other`). 놓인 것은 자리마다의 몫(`share`)이나 윤곽(`outline`)으로 얻는다.
 - `GROUPS = {"shape": ("1  형상", "한 문장"), ..}` 를 두고 설정에 `group="shape"` 를 적으면 왼쪽에 단계가 생긴다. `group="bar"` 는 그림 위의 단추다.
 - 단위: 설정은 `param(unit="µm")`, 색은 `View(unit="V")`, 자는 `unit()`, 곡선의 축은 `axes()`. 누른 자리는 `clicked`.
+- 장면이 "어디부터 어디까지 무엇" 인 스크립트면 `simulator.deck.Deck` 을 이어 만든다: `size`, `region`, `circle`, `polygon`, `cylinder`, `drawing`, `tilt` 와 틀린 줄 찾기, 그림 위에서 끈 것을 스크립트 한 줄로 바꾸기가 들어 있다. 이름표는 `labels`.
 - 등고선 같은 그림 위의 선은 `outlines` 가 `simulator.lines` 로 만든다.
 - 곡선이 그림과 함께 나오면 `curves`, 따로 오래 걸리면 `trace` 를 쓴다. 흐르는 알갱이는 `flow`, 곡선을 눌렀을 때는 `picked`.
 - `simulator.trial` 의 `use(프로그램, 설정, 사용자)` 는 보이지 않는 화면에서 창을 써 본다.
@@ -117,6 +118,6 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.4.0` 을 올린 뒤 `uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.5.0` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).

@@ -30,6 +30,7 @@ PyObject* Window_scale       (WindowObject *self, PyObject *value);
 PyObject* Window_legend      (WindowObject *self, PyObject *args);
 PyObject* Window_span        (WindowObject *self, PyObject *args);
 PyObject* Window_segments    (WindowObject *self, PyObject *values);
+PyObject* Window_labels      (WindowObject *self, PyObject *list);
 PyObject* Window_glyph       (WindowObject *self, PyObject *args);
 PyObject* Window_ask_file    (WindowObject *self, PyObject *title);
 PyObject* Window_turning     (WindowObject *self, PyObject *seconds);
@@ -61,6 +62,7 @@ static PyMethodDef Window_methods[] =
     {"legend",    (PyCFunction)Window_legend,    METH_VARARGS, "(title, low, middle, high, unit): what the colours mean, over the field."},
     {"span",      (PyCFunction)Window_span,      METH_VARARGS, "(x0, x1, y0, y1, ruler, unit, per): where the field lies; ruler: with numbers along its edges, `per` of the unit for a length of 1."},
     {"segments",  (PyCFunction)Window_segments,  METH_O,       "Lines over the field: rows of x, y, x, y, how dark, 32-bit."},
+    {"labels",    (PyCFunction)Window_labels,    METH_O,       "Words on the field: (x, y, text) each, about that place."},
     {"glyph",     (PyCFunction)Window_glyph,     METH_VARARGS, "(name, choice or -1, strokes): the small picture of a control; a stroke is (points, width, fill, color or None)."},
     {"ask_file",  (PyCFunction)Window_ask_file,  METH_O,       "Lets the user choose a file; on_file hears of it, as of one dropped on the window."},
     {"turning",   (PyCFunction)Window_turning,   METH_O,       "Seconds of one turn of the phase; 0 holds it still."},

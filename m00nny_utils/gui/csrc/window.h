@@ -69,6 +69,12 @@ struct Span
 
 using Segment = std::array<float, 5>;       // from x, y to x, y in the field's span, and how dark (0 .. 1)
 
+struct Label
+{
+    double x = 0, y = 0;                    // its middle, in the field's span
+    std::string text;
+};
+
 struct WindowOptions
 {
     std::string title, x_label, y_label;
@@ -109,6 +115,7 @@ public:
     void legend(Legend legend);
     void span(Span span);
     void segments(std::vector<Segment> segments);       // drawn over the field
+    void labels(std::vector<Label> labels);             // words on the field
     void glyph(const std::string& name, int choice, std::vector<Stroke> strokes);   // of a control (-1), or of one of its choices
     void ask_file(std::string title);
     void turning(double seconds);                       // of one turn of the field's phase; 0 holds it still

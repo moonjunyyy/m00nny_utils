@@ -82,6 +82,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     Legend legend;
     Span span;
     std::vector<Segment> segments;
+    std::vector<Label> labels;
 
     double turn = 0.0, phase = 0.0;
     gint64 last_frame = 0;
@@ -719,6 +720,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             }
         }
         if (span.ruler && !span.unit.empty()) put(span.unit, right - 8, bottom - 2 * line - 14, 1);
+        for (const Label& one : labels)
+            if (one.x > span.x0 && one.x < span.x1 && one.y > span.y0 && one.y < span.y1) put(one.text, x_of(one.x), y_of(one.y) - line / 2, 0.5);
         probe(cr, put, line);
         if (legend.title.empty()) return;
         put(legend.title + (legend.unit.empty() ? "" : "  (" + legend.unit + ")"), left + 8, top + 7, 0);
@@ -1169,6 +1172,11 @@ void Window::segments(std::vector<Segment> segments)
     state->post([segments = std::move(segments)](State& s) { s.segments = segments; gtk_widget_queue_draw(s.field_text); });
 }
 
+void Window::labels(std::vector<Label> labels)
+{
+    state->post([labels = std::move(labels)](State& s) { s.labels = labels; gtk_widget_queue_draw(s.field_text); });
+}
+
 void Window::glyph(const std::string& name, int choice, std::vector<Stroke> strokes)
 {
     state->post([name, choice, strokes = std::move(strokes)](State& s) { s.glyph(name, choice, strokes); });
@@ -1269,6 +1277,7 @@ void Window::scale(double) {}
 void Window::legend(Legend) {}
 void Window::span(Span) {}
 void Window::segments(std::vector<Segment>) {}
+void Window::labels(std::vector<Label>) {}
 void Window::glyph(const std::string&, int, std::vector<Stroke>) {}
 void Window::ask_file(std::string) {}
 void Window::turning(double) {}

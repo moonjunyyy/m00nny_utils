@@ -3,6 +3,12 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.5.0
+
+- `simulator.deck`: 반도체 시뮬레이터의 입력처럼 적는 장면. `size(x, y, z)`, `region(이름, 재료, x=(어디부터, 어디까지), y=.., round=..)`, `circle`, `polygon`, `cylinder`, `drawing`, `tilt`. 파이썬 그대로라 `for` 로 늘어놓을 수 있다. 그림 위에서 끈 것은 스크립트 한 줄이 된다.
+- `simulator`: 그림 위의 이름표(`labels`), 장면의 줄이 아닌 끌기(`dragged`), 끈 것을 스크립트로(`code`), 프로그램의 단추(`pressed`), 알갱이의 자리 바꾸기(`specks`). `gui.window`: `labels`.
+- `util.units`: 접두어 a, f.
+
 ## 1.4.0
 
 - `simulator`: 창이 시뮬레이션 툴의 순서를 따른다. 프로그램이 `GROUPS` 로 단계를 정하면 왼쪽에 단계 목록(이름 아래에 지금 값)과 고른 단계의 설정이, 그림 위에 보기가 놓인다. 없으면 예전 배치다. 새로: `unit`, `axes`, `clicked`, `summary`, `View.unit`.
