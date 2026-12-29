@@ -3,6 +3,13 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.4.0
+
+- `simulator`: 창이 시뮬레이션 툴의 순서를 따른다. 프로그램이 `GROUPS` 로 단계를 정하면 왼쪽에 단계 목록(이름 아래에 지금 값)과 고른 단계의 설정이, 그림 위에 보기가 놓인다. 없으면 예전 배치다. 새로: `unit`, `axes`, `clicked`, `summary`, `View.unit`.
+- `simulator.lines`: 등고선(`contours`), 점을 잇는 선(`along`), 둥근 간격(`steps`).
+- `util.params`: `param` 에 `unit`, `group`. `util.units`: 접두어를 붙인 단위(`prefixed`, `said`).
+- `gui`: 자와 범례의 단위, 포인터 자리의 값, 슬라이더 곁의 숫자 칸(로그 슬라이더도 직접 친다), `summary`, `step`, `axes`.
+
 ## 1.3.0
 
 - `simulator`: `outlines`, 그림 위에 늘 남는 선(놓인 것의 둘레). 창에서도 `--picture` 에서도 그린다.

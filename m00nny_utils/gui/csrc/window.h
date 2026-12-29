@@ -32,6 +32,15 @@ struct Control
     bool tiles = false;                 // a choice as buttons with glyphs, in place of a list
     bool more = false;                  // folded away under the others
     bool glyph = false;                 // a small picture beside it (Window::glyph)
+    std::string unit;                   // after the number
+    std::string group;                  // the step it belongs to (Group), or "bar": over the picture
+};
+
+/* A step of the way from what stands there to what is seen. With steps the panel is on the left: the list of them, each with what
+   it is set to, and under it the settings of the one that is chosen. */
+struct Group
+{
+    std::string name, title, text;      // text: a sentence over its settings
 };
 
 /* A line, or a filled shape, of a small picture: x, y, x, y .. in 0 .. 1, y upward. */
@@ -46,7 +55,7 @@ struct Stroke
 /* What the colours of the field mean: a title over it, and words at the ends of the bar that carries the numbers. */
 struct Legend
 {
-    std::string title, low, middle, high;
+    std::string title, low, middle, high, unit;
 };
 
 /* Where the field lies, for a ruler along its edges and for what is drawn on it. */
@@ -54,6 +63,8 @@ struct Span
 {
     double x0 = 0, x1 = 1, y0 = 0, y1 = 1;
     bool ruler = false;
+    std::string unit;                   // of the ruler
+    double per = 1;                     // so many of the unit are a length of 1
 };
 
 using Segment = std::array<float, 5>;       // from x, y to x, y in the field's span, and how dark (0 .. 1)
@@ -63,6 +74,7 @@ struct WindowOptions
     std::string title, x_label, y_label;
     int width = 1180, height = 860;
     std::vector<Control> controls;
+    std::vector<Group> groups;          // in their order; none: one panel on the right
 };
 
 /*
@@ -105,6 +117,9 @@ public:
     void status(std::string text);
     void set(const std::string& name, Value value, bool tell);   // tell: on_change hears of it, as of the user's own
     void show_only(std::vector<std::string> names);
+    void summary(const std::string& group, std::string text);    // what a step is set to, under its title
+    void axes(std::string x_label, std::string y_label);        // of the curves
+    void step(const std::string& group);                // chooses a step
     void save(std::string path);                        // the window as it looks, as a PNG
 
     void submit(const std::string& worker, std::function<void()> work);

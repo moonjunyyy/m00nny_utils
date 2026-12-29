@@ -34,6 +34,8 @@ public:
     // the part of a width x height view the field takes: left, top, right, bottom in shares of it
     std::array<float, 4> place(int width, int height) const;
     static std::array<float, 3> shade(bool magnitude, float share);                 // of the palette, 0 .. 1
+    // the value where a share of the way across and up is: its size, or with `magnitude` false its real part; NaN where it is solid
+    float value(double across, double up) const;
     bool shown() const { return image != nullptr; }
     void release();                                  // the OpenGL objects, in their context
 

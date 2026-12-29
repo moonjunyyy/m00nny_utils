@@ -38,6 +38,9 @@ PyObject* Window_marker      (WindowObject *self, PyObject *x);
 PyObject* Window_status      (WindowObject *self, PyObject *text);
 PyObject* Window_save        (WindowObject *self, PyObject *path);
 PyObject* Window_show_only   (WindowObject *self, PyObject *names);
+PyObject* Window_summary     (WindowObject *self, PyObject *args);
+PyObject* Window_axes        (WindowObject *self, PyObject *args);
+PyObject* Window_step        (WindowObject *self, PyObject *name);
 PyObject* Window_set         (WindowObject *self, PyObject *args, PyObject *kwds);
 PyObject* Window_submit      (WindowObject *self, PyObject *args);
 PyObject* Window_cancelled   (PyObject *ignored, PyObject *none);
@@ -55,8 +58,8 @@ static PyMethodDef Window_methods[] =
     {"field",     (PyCFunction)Window_field,     METH_O,       "Shows a field: rows of real or complex numbers, the lowest first; NaN is solid."},
     {"magnitude", (PyCFunction)Window_magnitude, METH_O,       "Shows the size of the field, or one phase of it."},
     {"scale",     (PyCFunction)Window_scale,     METH_O,       "The value that takes the end of the colours; 0: each field's own."},
-    {"legend",    (PyCFunction)Window_legend,    METH_VARARGS, "(title, low, middle, high): what the colours mean, over the field."},
-    {"span",      (PyCFunction)Window_span,      METH_VARARGS, "(x0, x1, y0, y1, ruler): where the field lies; ruler: with numbers along its edges."},
+    {"legend",    (PyCFunction)Window_legend,    METH_VARARGS, "(title, low, middle, high, unit): what the colours mean, over the field."},
+    {"span",      (PyCFunction)Window_span,      METH_VARARGS, "(x0, x1, y0, y1, ruler, unit, per): where the field lies; ruler: with numbers along its edges, `per` of the unit for a length of 1."},
     {"segments",  (PyCFunction)Window_segments,  METH_O,       "Lines over the field: rows of x, y, x, y, how dark, 32-bit."},
     {"glyph",     (PyCFunction)Window_glyph,     METH_VARARGS, "(name, choice or -1, strokes): the small picture of a control; a stroke is (points, width, fill, color or None)."},
     {"ask_file",  (PyCFunction)Window_ask_file,  METH_O,       "Lets the user choose a file; on_file hears of it, as of one dropped on the window."},
@@ -66,6 +69,9 @@ static PyMethodDef Window_methods[] =
     {"status",    (PyCFunction)Window_status,    METH_O,       "Says a line under the curves."},
     {"save",      (PyCFunction)Window_save,      METH_O,       "Writes the window as it looks to a PNG file."},
     {"show_only", (PyCFunction)Window_show_only, METH_O,       "Hides every control but these."},
+    {"summary",   (PyCFunction)Window_summary,   METH_VARARGS, "(group, text): what a step is set to, under its title."},
+    {"axes",      (PyCFunction)Window_axes,      METH_VARARGS, "(x label, y label) of the curves."},
+    {"step",      (PyCFunction)Window_step,      METH_O,       "Chooses a step of the panel."},
     {"set",       (PyCFunction)(void(*)(void))Window_set, METH_VARARGS | METH_KEYWORDS, "Sets a control; tell: on_change hears of it."},
     {"submit",    (PyCFunction)Window_submit,    METH_VARARGS, "submit(worker, work): work() runs in the worker's thread, unless a newer one comes first."},
     {"cancelled", (PyCFunction)Window_cancelled, METH_NOARGS | METH_STATIC, "Inside a worker's work: has a newer one come?"},

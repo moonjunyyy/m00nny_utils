@@ -1,7 +1,8 @@
 """A simulator: one layout and one way of working for programs that compute what a scene does and show it.
 
-On the left the picture, its colours named by a bar, and under it curves. On the right, from above: scenes to begin with, what to look at,
-the few settings that matter most, buttons, tools that draw on the picture, the scene as a text; the rest folded away. The text always
+In the middle the picture, its colours named by a bar with their unit, and under it curves. On the left the steps (GROUPS), in the order that
+simulation tools have: what to begin with, shape, material, what is put on, how it is solved, what is seen; each says under its name what it is
+set to, and the settings of the one that is chosen are below. Over the picture: what to look at. The pointer reads the place and the value. The text always
 says what is there: what is drawn on the picture, a file dropped on it and an example are lines of it, and a slider whose setting a
 line names changes that line. The same settings are arguments of a command line, which writes files without a window.
 
@@ -38,7 +39,8 @@ NOTHING = np.zeros((0, 5))
 
 
 class View(NamedTuple):
-    """Something to look at. title: over the picture. low, middle, high: words at the bar. size: from 0 up, else both ways from 0."""
+    """Something to look at. title: over the picture. low, middle, high: words at the bar. size: from 0 up, else both ways from 0.
+    unit: of the numbers; empty where they have none."""
     name: str
     title: str
     low: str = ""
@@ -46,6 +48,7 @@ class View(NamedTuple):
     high: str = ""
     size: bool = False
     glyph: Any = None
+    unit: str = ""
 
 
 class Example(NamedTuple):
@@ -63,46 +66,47 @@ class Tool(NamedTuple):
 
 def begin_with(examples):
     return param("own", choices=tuple(examples), names=[_e.name for _e in examples.values()], tiles=True,
-                 glyph=lambda _c: (examples[_c].glyph or glyphs.pen()), label=say("Begin with", "시작"), help="A scene to begin with")
+                 glyph=lambda _c: (examples[_c].glyph or glyphs.pen()), label=say("Begin with", "시작"), group="begin", help="A scene to begin with")
 
 
 def look_at(views, first=None):
     return param(first or next(iter(views)), choices=tuple(views), names=[_v.name for _v in views.values()], tiles=True,
-                 glyph=lambda _c: (views[_c].glyph or glyphs.pen()), label=say("Look at", "보기"), help="What the colours are: " + "; ".join(f"{_n}: {_v.title}" for _n, _v in views.items()))
+                 glyph=lambda _c: (views[_c].glyph or glyphs.pen()), label=say("Look at", "보기"), group="bar", help="What the colours are: " + "; ".join(f"{_n}: {_v.title}" for _n, _v in views.items()))
 
 
 def draw_with(tools):
     return param(next(iter(tools)), choices=tuple(tools), names=[_t.name for _t in tools.values()], tiles=True,
-                 glyph=lambda _c: (tools[_c].glyph or glyphs.tool(_c)), label=say("Draw on the picture", "그림 위에 그리기"), help="What a drag on the picture puts there")
+                 glyph=lambda _c: (tools[_c].glyph or glyphs.tool(_c)), label=say("A drag on the picture puts", "그림 위를 끌면 놓이는 것"), group="scene", help="What a drag on the picture puts there")
 
 
 def pause():
-    return param(False, button=True, label=say("Pause", "멈춤 / 계속"))
+    return param(False, button=True, group="bar", label=say("Pause", "멈춤 / 계속"))
 
 
 def again():
-    return param(False, button=True, label=say("Again", "처음부터"))
+    return param(False, button=True, group="bar", label=say("Again", "처음부터"))
 
 
 def file():
-    return param(False, button=True, label=say("File ..", "파일 .."), help="A scene, a picture, an SVG, an STL or an OBJ; or drop it on the window")
+    return param(False, button=True, label=say("File ..", "파일 .."), group="begin", help="A scene, a picture, an SVG, an STL or an OBJ; or drop it on the window")
 
 
 def scene():
-    return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene", "장면"),
+    return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene, as a text", "장면 글"), group="scene",
                  help="What stands there and how it is: a file, or the text itself (see the readme)")
 
 
 def of(settings, name, **more):
     """A setting of another dataclass, as the panel has it."""
     _p = next(_p for _p in describe(settings) if _p.name == name)
-    return param(_p.default, **{_k: getattr(_p, _k) for _k in ("low", "high", "step", "choices", "help", "label")} | more)
+    return param(_p.default, **{_k: getattr(_p, _k) for _k in ("low", "high", "step", "choices", "help", "label", "unit", "group")} | more)
 
 
 class Simulator:
     """What a program says of itself. Its settings are a dataclass with `example`, `show` and `scene`, and, where it has them,
     `tool`, `pause`, `again`, `file`."""
     NAME = TITLE = DESCRIPTION = X_LABEL = Y_LABEL = ""
+    GROUPS = {}                                 # the steps of the panel: name -> (title, a sentence); none: one panel
     EXAMPLES, VIEWS, FIRST = {}, {}, None       # FIRST: the example of a window that was given no scene
     TOOLS = {"line": Tool(say("line", "선")), "circle": Tool(say("ball", "공")), "box": Tool(say("box", "상자")), "erase": Tool(say("erase", "지우기"))}
     Settings = None
@@ -160,6 +164,32 @@ class Simulator:
         """x0, x1, y0, y1 of the picture."""
         _s = self.Scene
         return (_s.LOW, _s.LOW + _s.SIDE) * 2
+
+    def unit(self, state, settings):
+        """Of the lengths along the picture: (unit, how many of it are a length of 1); no unit where they have none."""
+        return "", 1.0
+
+    def axes(self, settings):
+        """What is said along the curves."""
+        return self.X_LABEL, self.Y_LABEL
+
+    def clicked(self, state, settings, x, y):
+        """The settings {name: value} that a click on the picture means."""
+        return {}
+
+    def summary(self, group, infos, settings):
+        """What a step says of itself under its title; infos: its settings that count now."""
+        _said = []
+        for _p in infos:
+            _v = getattr(settings, _p.name)
+            if _p.lines and _v.strip():
+                _count = len(_v.strip().splitlines())
+                _said.append(say(f"{_count} line(s)", f"글 {_count}줄"))
+            if _p.button or _p.lines or _p.name == "tool" or _v in ("", False) or (_p.more and _v == type(settings).__dataclass_fields__[_p.name].default):
+                continue
+            _v = (_p.names or _p.choices)[list(_p.choices).index(_v)] if _p.choices is not None else f"{_v:g}" if isinstance(_v, (int, float)) and not isinstance(_v, bool) else _v
+            _said.append(_p.label if _v is True else f"{_v}" if _p.tiles else f"{_p.label} {_v}" + (f" {_p.unit}" if _p.unit else ""))
+        return " · ".join(_said[:4])
 
     def marker(self, settings):
         """An x of the curves that is marked, or None."""
@@ -262,7 +292,7 @@ class Simulator:
                 _drawn = render_field(_picture, _arguments.pixels, _arguments.pixels, _view.size, _scale)
                 _lines = self.outlines(_state, _settings)
                 save_png(_arguments.picture, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(_state, _settings)))
-                print(": ".join(_w for _w in (_view.title, " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
+                print(": ".join(_w for _w in (_view.title + (f" ({_view.unit})" if _view.unit else ""), " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
             if _arguments.table:
                 _names, _rows = self.table(_state, _settings, _scene)
                 with open(_arguments.table, "w", newline="") as f:
@@ -296,9 +326,10 @@ class _Program:
         self.simulator = _sim = simulator
         if settings.example == "own" and not settings.scene and _sim.FIRST:
             settings = dataclasses.replace(settings, example=_sim.FIRST)
-        super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1])
+        super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1],
+                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()])
         self.state, self.paused, self.scene = None, False, None
-        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines = None, {}, None, ".", "", None, "", None
+        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0)
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
             self.filed(settings.scene)
         else:
@@ -395,6 +426,12 @@ class _Program:
                 del _lines[_at]
                 self.write("\n".join(_lines) + "\n")
             return
+        if np.hypot(*(_b - _a)) < 0.01 * abs(np.subtract(*self._seen[:2])):
+            _new = self.simulator.clicked(self.state, self.settings, x, y)
+            for _name, _value in _new.items():
+                self.set(_name, _value)
+            if _new:
+                return self.changed(list(_new))
         _line = self.simulator.drawn(_tool, _a, _b, self.settings)
         if _line:
             self.add(_line)
@@ -417,6 +454,9 @@ class _Program:
         _shown = self.simulator.relevant(self.settings)
         if _shown is not None:
             self.show_only(list(_shown))
+        for _group in self.simulator.GROUPS:
+            self.summary(_group, self.simulator.summary(_group, [_p for _n, _p in self._infos.items() if _p.group == _group and (_shown is None or _n in _shown)], self.settings))
+        self.axes(*self.simulator.axes(self.settings))
         _x = self.simulator.marker(self.settings)
         if _x is not None:
             self.marker(_x)
@@ -464,8 +504,9 @@ class _Program:
                 _there = np.abs(_p[np.isfinite(_p)])
                 _most = float(np.quantile(_there, 0.995)) if _there.size else 0.0
                 _scale = self._scale[_view.name] = max(_most, 0.98 * self._scale.get(_view.name, 0.0), 1e-6)       # not another one at each picture
-            self.legend(_view.title, _view.low, _view.middle, _view.high)
-            self.span(*_sim.span(_state, _settings), True)
+            self.legend(_view.title, _view.low, _view.middle, _view.high, _view.unit)
+            self._seen = _sim.span(_state, _settings)
+            self.span(*self._seen, True, *_sim.unit(_state, _settings))
             self.magnitude(_view.size)
             self.turning(_sim.TURN if np.iscomplexobj(_p) and not _view.size and getattr(_settings, "moving", True) else 0)
             self.scale(_scale or 0.0)

@@ -14,15 +14,16 @@ from typing import Any, Optional, Sequence
 
 def param(default, *, low=None, high=None, step=None, choices: Optional[Sequence] = None, label=None, help="",
           names: Optional[Sequence] = None, lines=False, button=False, log=False,
-          glyph=None, tiles=False, more=False):
+          glyph=None, tiles=False, more=False, unit="", group=""):
     """A dataclass field that says how it may be set. Numbers: low, high, step. One of several: choices.
     names: what a panel calls the choices. lines: a text of several lines (names: of the button that takes it).
     button: something to press, not to set; it is no argument of a command line.
     log: a slider by factors. more: folded away. glyph(value): a small picture that follows the value, as strokes: points in
-    0 .. 1 (y upward), or (points, width, fill, (r, g, b)). tiles: the choices as buttons, with glyph(choice) on each."""
+    0 .. 1 (y upward), or (points, width, fill, (r, g, b)). tiles: the choices as buttons, with glyph(choice) on each.
+    unit: of the number. group: the step of the panel it belongs to; "bar": over the picture."""
     return dataclasses.field(default=default, metadata=dict(
         low=low, high=high, step=step, choices=choices, label=label, help=help, names=names, lines=lines, button=button,
-        log=log, glyph=glyph, tiles=tiles, more=more))
+        log=log, glyph=glyph, tiles=tiles, more=more, unit=unit, group=group))
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,8 @@ class ParamInfo:
     glyph: Any = None
     tiles: bool = False
     more: bool = False
+    unit: str = ""
+    group: str = ""
 
     def check(self, value):
         """The value as the type of the setting; ValueError when it lies outside what the setting allows."""
@@ -72,7 +75,7 @@ def add_arguments(parser, settings):
         if _p.button:
             continue
         _flag = "--" + _p.name.replace("_", "-")
-        _help = (_p.help or _p.label) + f" (default: {_p.default})"
+        _help = (_p.help or _p.label) + (f" [{_p.unit}]" if _p.unit else "") + f" (default: {_p.default})"
         if _p.type is bool:
             parser.add_argument(_flag, dest=_p.name, action=argparse.BooleanOptionalAction, default=_p.default, help=_help)
         else:

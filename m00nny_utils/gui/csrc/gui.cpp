@@ -139,20 +139,20 @@ PyObject* object_of(const Value& value)
     return PyUnicode_FromString(std::get<std::string>(value).c_str());
 }
 
-// (name, label, help, kind, value, low, high, step, choices, log, tiles, more, glyph)
+// (name, label, help, kind, value, low, high, step, choices, log, tiles, more, glyph, unit, group)
 Control control_of(PyObject* object)
 {
     const Ref item(checked(PySequence_Tuple(object)));
-    const char *name, *label, *help, *kind;
+    const char *name, *label, *help, *kind, *unit = "", *group = "";
     PyObject *value, *low, *high, *step, *choices;
     int log, tiles, more, glyph;
-    if (!PyArg_ParseTuple(item, "ssssOOOOOpppp", &name, &label, &help, &kind, &value, &low, &high, &step, &choices,
-                          &log, &tiles, &more, &glyph)) throw PythonError();
+    if (!PyArg_ParseTuple(item, "ssssOOOOOpppp|ss", &name, &label, &help, &kind, &value, &low, &high, &step, &choices,
+                          &log, &tiles, &more, &glyph, &unit, &group)) throw PythonError();
     static const struct { const char* name; Control::Kind kind; } kinds[] = {{"switch", Control::SWITCH}, {"choice", Control::CHOICE},
         {"integer", Control::INTEGER}, {"real", Control::REAL}, {"text", Control::TEXT}, {"lines", Control::LINES}, {"button", Control::BUTTON}};
     Control control;
     control.log = log != 0, control.tiles = tiles != 0, control.more = more != 0, control.glyph = glyph != 0;
-    control.name = name, control.label = label, control.help = help;
+    control.name = name, control.label = label, control.help = help, control.unit = unit, control.group = group;
     bool known = false;
     for (const auto& one : kinds)
         if (std::strcmp(one.name, kind) == 0) { control.kind = one.kind; known = true; }
@@ -200,12 +200,12 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", NULL};
     const char *title, *x_label = "", *y_label = "";
-    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None;
+    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOO", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOO", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {
@@ -214,6 +214,16 @@ Window_init
         {
             const Ref list(checked(PySequence_Tuple(controls)));
             for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(list.object); i++) options.controls.push_back(control_of(PyTuple_GET_ITEM(list.object, i)));
+        }
+        if (groups)
+        {
+            const Ref list(checked(PySequence_Tuple(groups)));
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(list.object); i++)
+            {
+                const char *name, *head, *text;
+                if (!PyArg_ParseTuple(PyTuple_GET_ITEM(list.object, i), "sss", &name, &head, &text)) throw PythonError();
+                options.groups.push_back({name, head, text});
+            }
         }
         auto window = std::make_unique<Window>(std::move(options));
         self->on_change = on_change == Py_None ? NULL : Py_NewRef(on_change);
@@ -342,9 +352,9 @@ PyObject*
 Window_legend
 (WindowObject *self, PyObject *args)
 {
-    const char *title, *low = "", *middle = "", *high = "";
-    if (!PyArg_ParseTuple(args, "s|sss", &title, &low, &middle, &high)) return NULL;
-    return with(self, [&](Window& w) { w.legend({title, low, middle, high}); });
+    const char *title, *low = "", *middle = "", *high = "", *unit = "";
+    if (!PyArg_ParseTuple(args, "s|ssss", &title, &low, &middle, &high, &unit)) return NULL;
+    return with(self, [&](Window& w) { w.legend({title, low, middle, high, unit}); });
 }
 
 PyObject*
@@ -388,8 +398,9 @@ Window_span
 {
     Span span;
     int ruler = 0;
-    if (!PyArg_ParseTuple(args, "dddd|p", &span.x0, &span.x1, &span.y0, &span.y1, &ruler)) return NULL;
-    span.ruler = ruler != 0;
+    const char* unit = "";
+    if (!PyArg_ParseTuple(args, "dddd|psd", &span.x0, &span.x1, &span.y0, &span.y1, &ruler, &unit, &span.per)) return NULL;
+    span.ruler = ruler != 0, span.unit = unit;
     return with(self, [&](Window& w)
     {
         if (!(span.x1 > span.x0) || !(span.y1 > span.y0)) throw std::invalid_argument("a span goes from low to high");
@@ -423,6 +434,26 @@ Window_show_only
         window.show_only(std::move(all));
     });
 }
+
+PyObject*
+Window_summary
+(WindowObject *self, PyObject *args)
+{
+    const char *group, *text;
+    if (!PyArg_ParseTuple(args, "ss", &group, &text)) return NULL;
+    return with(self, [&](Window& w) { w.summary(group, text); });
+}
+
+PyObject*
+Window_axes
+(WindowObject *self, PyObject *args)
+{
+    const char *x, *y;
+    if (!PyArg_ParseTuple(args, "ss", &x, &y)) return NULL;
+    return with(self, [&](Window& w) { w.axes(x, y); });
+}
+
+PyObject* Window_step(WindowObject *self, PyObject *name) { return with(self, [&](Window& w) { w.step(text_of(name)); }); }
 
 PyObject*
 Window_set
