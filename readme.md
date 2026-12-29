@@ -1,70 +1,119 @@
-Define a class in Python C API
-```cxx
-struct PyTypeObject{
-    PyObject_VAR_HEAD ob_base;              // PyVarObject_HEAD_INIT
-    const char *      tp_name;              // class name
-    Py_ssize_t        tp_basicsize;         // class size
-    Py_ssize_t        tp_itemsize;          // class item size
-    destructor        tp_dealloc;           // destructor function
-    Py_ssize_t        tp_vectorcall_offset; // vectorcall offset
-    getattrfunc       tp_getattr;           // getattr function (deprecated)
-    setattrfunc       tp_setattr;           // setattr function (deprecated)
-    inquiry           tp_as_async;          // as_async function
-    reprfunc          tp_repr;              // repr function
-    numbermethods*    tp_as_number;         // as_number function
-    sequencemethods*  tp_as_sequence;       // as_sequence function
-    mappingmethods*   tp_as_mapping;        // as_mapping function
-    hashfunc          tp_hash;              // hash function
-    ternaryfunc       tp_call;              // call function
-    reprfunc          tp_str;               // str function
-    getattrofunc      tp_getattro;          // getattro function
-    setattrofunc      tp_setattro;          // setattro function
-    PyBufferProcs*    tp_as_buffer;         // as_buffer function
-    unsigned long     tp_flags;             // flags
-    const char *      tp_doc;               // docstring
-    traverseproc      tp_traverse;          // traverse function
-    inquiry           tp_clear;             // clear function
-    richcmpfunc       tp_richcompare;       // richcompare function
-    Py_ssize_t        tp_weaklistoffset;    // weaklist offset
-    getiterfunc       tp_iter;              // iter function
-    iternextfunc      tp_iternext;          // iternext function
-    PyMethodDef*      tp_methods;           // methods {const char* method_name, PyCFunction method_func, int method_flags, const char* method_doc}
-    struct PyMemberDef* tp_members;         // members {const char* name, int type, Py_ssize_t offset, int flags, const char* doc}
-    struct PyGetSetDef* tp_getset;          // getset  {const char* name, getter, setter, const char* doc, void* closure}
-    struct _typeobject* tp_base;            // base
-    PyObject*         tp_dict;              // dict
-    descrgetfunc      tp_descr_get;         // descr_get
-    descrsetfunc      tp_descr_set;         // descr_set
-    Py_ssize_t        tp_dictoffset;        // dict offset
-    initproc          tp_init;              // init function
-    allocfunc         tp_alloc;             // alloc function
-    newfunc           tp_new;               // new function
-    freefunc          tp_free;              // free function
-    inquiry           tp_is_gc;             // is_gc function
-    PyObject*         tp_bases;             // bases
-    PyObject*         tp_mro;               // mro (method resolution order)
-    PyObject*         tp_cache;             // cache (no longer used)
-    PyObject*         tp_subclasses;        // subclasses (for builtin types this is an index)
-    PyObject*         tp_weaklist;          // weaklist (not used for builtin types)
-    destructor        tp_del;               // del function (deprecated)
-    unsigned int      tp_version_tag;       // version tag
-    destructor        tp_finalize;          // finalize function
-    vectorcallfunc    tp_vectorcall;        // vectorcall function
-    unsigned int      tp_watched;           // watched
-};
+# m00nny_utils
+
+여러 프로그램이 같이 쓰는 개인 도구 모음이다. 무거운 일은 C++(벡터 명령어, 필요하면 OpenCL · CUDA)로 하고, Python 은 부르는 곳에만 있다. free-threaded Python(3.13t, 3.14t)에서 GIL 없이 돈다.
+
+## 설치
+
+```sh
+uv add "m00nny-utils @ git+https://github.com/moonjunyyy/m00nny_utils@v1.2.0"            # 기본: numpy 만 따라온다
+uv add "m00nny-utils[ml] @ git+https://github.com/moonjunyyy/m00nny_utils@v1.2.0"        # torch 와 데이터셋까지
 ```
 
-Define a module in Python C API
-```cxx
-struct PyModuleDef{
-    PyModuleDef_Base  m_base,     // PyModuleDef_HEAD_INIT
-    const char *      m_name,     // module name
-    const char *      m_doc,      // module docstring 
-    Py_ssize_t        m_size,     // module state size  -1
-    PyMethodDef*      m_methods,  // module methods     {const char* method_name, PyCFunction method_func, int method_flags, const char* method_doc}
-    PyModuleDef_Slot* m_slots,    // module slots       {int slot, void *value}
-    traverseproc      m_traverse, // traverse function  int  tp_traverse (PyObject *self, visitproc visit, void *arg)
-    inquiry           m_clear,    // clear function     int  tp_clear    (PyObject *self)
-    freefunc          m_free,     // free function      void tp_free     (void *self)
-};
+저장소에서 바로 쓰려면 `uv sync`(torch 까지는 `uv sync --extra ml`, AMD 는 `rocm`, CPU 만은 `cpu`). Python 3.12 이상.
+
+C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러와 CMake 3.18 이상이 있어야 한다. 시스템에서 가져오는 것은 쓰는 부분만 있으면 된다.
+
+| 쓰는 부분 | 시스템 패키지 |
+| --- | --- |
+| `gui` | GTK 4.10 이상: `libgtk-4-dev`, `gtk4-devel`, `brew install gtk4` |
+| `media` (그림 · 소리 · 영상) | FFmpeg 5.1 이상의 개발 패키지 |
+| OpenCL · CUDA | 드라이버만. 개발 도구는 없어도 된다 |
+
+## 무엇이 있나
+
+| | 하는 일 |
+| --- | --- |
+| `simulator` | 장면을 계산해 보여 주는 프로그램의 공통 틀(아래) |
+| `util.params` | dataclass 한 벌로 명령줄 인자와 창의 조절판을 함께 만든다 |
+| `gui.window`, `gui.picture` | GTK 4 / OpenGL 창(장, 곡선, 조절판), 창 없이 그림 그리기 |
+| `waves.outgoing` | 많은 중심에서 나가는 원통파의 합 (scipy 가 있어야 한다) |
+| `blocks` | 조밀한 블록으로 된 큰 선형계를 GMRES 로 푼다 |
+| `util.imagefile`, `videofile`, `audiofile`, `arrayfile` | 파일을 NumPy 배열이나 텐서로 읽는다. 증강은 `util.augmentation` |
+| `system` | 로그(`log`), 스레드 작업(`task_pool`), 폴더 나무(`path_tree`), TLS 통신(`channel`) |
+| `util.native_build`, `device/` | 다른 저장소의 C++ 확장을 import 할 때 빌드한다 |
+| `[ml]` `torch`, `datasets`, `util.dataloader` | 학습 뼈대, LoRA · 연속 학습, 분산 · 양자화, 추론 서버, 데이터셋 |
+
+## 창 하나
+
+```python
+import dataclasses
+import numpy as np
+from m00nny_utils.gui.window import Window
+from m00nny_utils.util.params import param
+
+@dataclasses.dataclass
+class Settings:
+    waves: float = param(3.0, low=1.0, high=20.0, label="물결")
+
+class Program(Window):
+    def changed(self, names):                   # 사용자가 바꾼 것은 이미 self.settings 에 있다
+        self.submit("field", self.draw)         # 창과 따로 돈다. 새 요청이 오면 옛 것을 대신한다
+
+    def draw(self):
+        x = np.linspace(-np.pi, np.pi, 400)
+        self.field(np.sin(self.settings.waves * np.hypot(x[:, None], x)))
+
+program = Program(Settings(), "물결")
+program.changed([])
+program.run()
 ```
+
+같은 `Settings` 를 `add_arguments(parser, Settings)` 에 주면 명령줄 인자가 된다.
+
+## 시뮬레이터
+
+창의 배치와 쓰는 방식이 정해져 있고, 프로그램은 **무엇을 계산하는지**만 말한다. 장면은 글 한 벌이고, 그림 위에 그린 것 · 끌어다 놓은 파일 · 예 · 슬라이더가 모두 그 글의 줄이 된다.
+
+```python
+import dataclasses
+import sys
+import numpy as np
+from m00nny_utils.simulator import program
+from m00nny_utils.simulator.program import Example, Simulator, View
+from m00nny_utils.util.params import param
+
+EXAMPLES = {"one": Example("하나", "wall circle at 50% 50% size 0.2\nwaves 4\n"), "own": Example("내 것", "")}
+VIEWS = {"height": View("높이", "물 높이", "낮음", "", "높음")}
+
+@dataclasses.dataclass
+class Settings:
+    example: str = program.begin_with(EXAMPLES)
+    show: str = program.look_at(VIEWS)
+    waves: float = param(4.0, low=1.0, high=9.0, label="물결")
+    tool: str = program.draw_with(Simulator.TOOLS)
+    scene: str = program.scene()
+
+class Ripple(Simulator):
+    NAME, TITLE, FIRST = "ripple", "물결", "one"
+    EXAMPLES, VIEWS, Settings = EXAMPLES, VIEWS, Settings
+
+    def play(self, settings, scene, before):            # 새로 볼 것이 생길 때마다 (상태, 지난 시간) 을 낸다
+        yield (scene, settings.waves), 0.0
+
+    def picture(self, state, settings, fine):           # [위로][오른쪽으로]
+        scene, waves = state
+        x = (np.arange(300) + 0.5) / 300
+        return sum(np.sin(2 * np.pi * waves * np.hypot(x - a, x[:, None] - b)) for a, b in map(scene.middle, scene.items))
+
+sys.exit(Ripple().main())                               # 창, 또는 --picture / --table 로 파일
+```
+
+- 장면의 말을 늘리려면 `simulator.scene.Scene` 을 이어 만든다(`SHAPED`, `WORDS`, `FORMULAS`, `lead`, `other`). 놓인 것은 자리마다의 몫(`share`)이나 윤곽(`outline`)으로 얻는다.
+- 곡선이 그림과 함께 나오면 `curves`, 따로 오래 걸리면 `trace` 를 쓴다. 흐르는 알갱이는 `flow`, 곡선을 눌렀을 때는 `picked`.
+- `simulator.trial` 의 `use(프로그램, 설정, 사용자)` 는 보이지 않는 화면에서 창을 써 본다.
+
+## 환경 변수
+
+| | |
+| --- | --- |
+| `M00NNY_DEVICE` | `waves` 와 `blocks` 를 돌릴 곳: `cpu`, `opencl`, `cuda` |
+| `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
+| `LIBM00NNY_SKIP_NATIVE=1` | torch 가 있어도 CUDA 라이브러리를 빌드하지 않는다(macOS, AMD, CPU) |
+| `LIBM00NNY_FORCE_REBUILD=1` | C++ 부분을 다시 빌드한다 |
+| `LIBM00NNY_LOG_LEVEL`, `LIBM00NNY_LOG_PATH` | 로그의 수준과 파일 |
+
+## 이것을 쓰는 저장소
+
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.2.0` 을 올린 뒤 `uv sync` 를 한다.
+
+시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).

@@ -1,0 +1,489 @@
+"""A simulator: one layout and one way of working for programs that compute what a scene does and show it.
+
+On the left the picture, its colours named by a bar, and under it curves. On the right, from above: scenes to begin with, what to look at,
+the few settings that matter most, buttons, tools that draw on the picture, the scene as a text; the rest folded away. The text always
+says what is there: what is drawn on the picture, a file dropped on it and an example are lines of it, and a slider whose setting a
+line names changes that line. The same settings are arguments of a command line, which writes files without a window.
+
+A program is a Simulator of its own:
+
+    class Waves(Simulator):
+        NAME, TITLE = "waves", "Waves"
+        EXAMPLES = {"one": Example("one", "size 2\\n", glyph)}
+        VIEWS = {"height": View("height", "How high", "low", "", "high")}
+        Settings = ...                                      # a dataclass: controls(..) and what is its own
+        def play(self, settings, scene, before): ...        # yields a state each time there is something new to see
+        def picture(self, state, settings, fine): ...
+    if __name__ == "__main__":
+        sys.exit(Waves().main())
+"""
+import argparse
+import csv
+import dataclasses
+import os
+import re
+import sys
+import time
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from ..util.params import add_arguments, describe, from_namespace, param  # noqa: F401
+from ..util.words import say
+from . import files, glyphs
+from .scene import Scene
+from .tracers import Tracers
+
+NOTHING = np.zeros((0, 5))
+
+
+class View(NamedTuple):
+    """Something to look at. title: over the picture. low, middle, high: words at the bar. size: from 0 up, else both ways from 0."""
+    name: str
+    title: str
+    low: str = ""
+    middle: str = ""
+    high: str = ""
+    size: bool = False
+    glyph: Any = None
+
+
+class Example(NamedTuple):
+    name: str
+    text: str
+    glyph: Any = None
+
+
+class Tool(NamedTuple):
+    name: str
+    glyph: Any = None
+
+
+# ── the settings that every simulator has; a program puts them among its own, in the order of the panel ──
+
+def begin_with(examples):
+    return param("own", choices=tuple(examples), names=[_e.name for _e in examples.values()], tiles=True,
+                 glyph=lambda _c: (examples[_c].glyph or glyphs.pen()), label=say("Begin with", "시작"), help="A scene to begin with")
+
+
+def look_at(views, first=None):
+    return param(first or next(iter(views)), choices=tuple(views), names=[_v.name for _v in views.values()], tiles=True,
+                 glyph=lambda _c: (views[_c].glyph or glyphs.pen()), label=say("Look at", "보기"), help="What the colours are: " + "; ".join(f"{_n}: {_v.title}" for _n, _v in views.items()))
+
+
+def draw_with(tools):
+    return param(next(iter(tools)), choices=tuple(tools), names=[_t.name for _t in tools.values()], tiles=True,
+                 glyph=lambda _c: (tools[_c].glyph or glyphs.tool(_c)), label=say("Draw on the picture", "그림 위에 그리기"), help="What a drag on the picture puts there")
+
+
+def pause():
+    return param(False, button=True, label=say("Pause", "멈춤 / 계속"))
+
+
+def again():
+    return param(False, button=True, label=say("Again", "처음부터"))
+
+
+def file():
+    return param(False, button=True, label=say("File ..", "파일 .."), help="A scene, a picture, an SVG, an STL or an OBJ; or drop it on the window")
+
+
+def scene():
+    return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene", "장면"),
+                 help="What stands there and how it is: a file, or the text itself (see the readme)")
+
+
+def of(settings, name, **more):
+    """A setting of another dataclass, as the panel has it."""
+    _p = next(_p for _p in describe(settings) if _p.name == name)
+    return param(_p.default, **{_k: getattr(_p, _k) for _k in ("low", "high", "step", "choices", "help", "label")} | more)
+
+
+class Simulator:
+    """What a program says of itself. Its settings are a dataclass with `example`, `show` and `scene`, and, where it has them,
+    `tool`, `pause`, `again`, `file`."""
+    NAME = TITLE = DESCRIPTION = X_LABEL = Y_LABEL = ""
+    EXAMPLES, VIEWS, FIRST = {}, {}, None       # FIRST: the example of a window that was given no scene
+    TOOLS = {"line": Tool(say("line", "선")), "circle": Tool(say("ball", "공")), "box": Tool(say("box", "상자")), "erase": Tool(say("erase", "지우기"))}
+    Settings = None
+    Scene = Scene
+    LOOKS = frozenset({"show", "tool"})         # settings that change what is seen, not what is computed
+    FRESH = frozenset()                         # that ask for another beginning; after the others it goes on from where it is
+    RESET = frozenset()                         # that an example begins with as they were at first, where it does not name them
+    UNTRACED = frozenset()                      # that `trace` does not depend on
+    TURN = 0.0                                  # seconds of a turn of the phase, of complex pictures
+    SIZE = (1260, 960)
+
+    # ── what it computes ──
+
+    def play(self, settings, scene, before):
+        """Yields (state, time that has passed) whenever there is something new to see; before: the last state, or None to begin anew.
+        It is left when the user changes something; an error of the kinds in ERRORS is told and kept in sight."""
+        raise NotImplementedError
+
+    def trace(self, settings, scene, cancelled):
+        """Curves that come beside the picture and take longer: yields [(x, y, name), ..], each time all of them. None: curves() has them."""
+        return None
+
+    ERRORS = (FloatingPointError, ValueError, RuntimeError, OSError)
+
+    # ── what is shown of a state ──
+
+    def picture(self, state, settings, fine):
+        """[rows upward][columns], real or complex, not a number where it is solid. fine: one of fineness()."""
+        raise NotImplementedError
+
+    def fineness(self, settings):
+        """What picture() is asked for, one after another."""
+        return (1,)
+
+    def view(self, state, settings):
+        """The View as it is for this state; the scale of the colours too, where the picture shall not choose it: (view, scale or None)."""
+        return self.VIEWS[settings.show], None
+
+    def curves(self, state, settings):
+        """[(x, y, name), ..], or None when trace() gives them."""
+        return None
+
+    def report(self, state, settings):
+        return ""
+
+    def flow(self, state, settings):
+        """(velocity [2][x][y], solid [x][y] or None) that carries specks over the picture, or None."""
+        return None
+
+    def outlines(self, state, settings):
+        """Lines that stay over the picture, such as round what stands in it: [n][5] x0, y0, x1, y1, how dark (0 .. 1), or None."""
+        return None
+
+    def span(self, state, settings):
+        """x0, x1, y0, y1 of the picture."""
+        _s = self.Scene
+        return (_s.LOW, _s.LOW + _s.SIDE) * 2
+
+    def marker(self, settings):
+        """An x of the curves that is marked, or None."""
+        return None
+
+    def picked(self, x, settings):
+        """The settings {name: value} that a click on the curves at x means."""
+        return {}
+
+    def relevant(self, settings):
+        """The names of the settings that count for the present choice, or None: all."""
+        return None
+
+    # ── what is drawn ──
+
+    def drawn(self, tool, a, b, settings):
+        """The line of the scene that a drag from a to b with a tool means, or None. Lengths of less than a hundredth of the picture are clicks."""
+        _n = lambda *_v: " ".join(f"{_x:.2f}" for _x in _v)     # noqa: E731
+        _far = float(np.hypot(*(b - a)))
+        if _far < 0.015 * self.Scene.SIDE:
+            return None
+        return {"line": f"wall line from {_n(*a)} to {_n(*b)} width {_n(0.032 * self.Scene.SIDE)}",
+                "circle": f"wall circle at {_n(*a)} size {_n(2 * _far)}",
+                "box": f"wall box at {_n(*(a + b) / 2)} size {_n(*np.maximum(np.abs(b - a), 0.015 * self.Scene.SIDE))}"}.get(tool)
+
+    def erased(self, scene, state, settings, x, y):
+        """The number of the line that a click with the eraser takes away, or None."""
+        return scene.at(x, y, getattr(state, "time", 0.0))
+
+    def sketched(self, tool, a, b):
+        """The outline of it while the button is held: points, or None."""
+        if tool == "box":
+            return np.array([a, [b[0], a[1]], b, [a[0], b[1]], a])
+        if tool in ("circle", "heat"):
+            _t = np.linspace(0, 2 * np.pi, 41)
+            return a + np.hypot(*(b - a)) * np.stack([np.cos(_t), np.sin(_t)], -1)
+        return None if tool == "erase" else np.array([a, b])
+
+    def line_for(self, path):
+        """The line a file becomes, or None when it is a scene itself."""
+        _name, _end = os.path.abspath(path), os.path.splitext(path)[1].lower()
+        if _end in files.BODIES:
+            return f'wall model "{_name}" at 50% 50% size 35%'
+        if _end in files.PICTURES or _end == ".svg":
+            return f'wall picture "{_name}" at 50% 50% size 35%'
+        return None
+
+    # ── files, without a window ──
+
+    def finish(self, settings, scene, seen=lambda state: None):
+        """The last state, as play() leaves it when nobody interferes."""
+        _state = None
+        for _state, _ in self.play(settings, scene, None):
+            seen(_state)
+        return _state
+
+    def table(self, state, settings, scene):
+        """(names, rows) that --table writes: the curves, by default."""
+        _curves = self.curves(state, settings)
+        if _curves is None:
+            for _curves in self.trace(settings, scene, lambda: False):
+                pass
+        return [self.X_LABEL, *(_c[2] for _c in _curves)], list(zip(_curves[0][0], *(_c[1] for _c in _curves)))
+
+    # ── what it does not need to say again ──
+
+    def scene_of(self, settings, folder=None):
+        """The settings with what the scene says of them, and the scene: its text, the file it is in, or the example's.
+        folder: where the files it names are, when the setting is the text itself."""
+        _text, _folder = settings.scene or self.EXAMPLES[settings.example].text, folder or "."
+        if folder is None and "\n" not in _text and os.path.isfile(_text):
+            _folder = os.path.dirname(os.path.abspath(_text))
+            with open(_text, encoding="utf-8") as f:
+                _text = f.read()
+        _own = {"example", "scene", "tool", *self.LOOKS}
+        _infos = {_p.name: _p for _p in describe(settings) if not _p.button and _p.name not in _own}
+        _scene = self.Scene(_text, _folder, {_n: _p.type for _n, _p in _infos.items()})
+        return dataclasses.replace(settings, **{_n: _infos[_n].check(_v) for _n, _v in _scene.settings.items()}), _scene
+
+    def main(self, argv=None):
+        """The command line: a window, or with --picture / --table files and no window."""
+        _parser = argparse.ArgumentParser(prog=self.NAME, description=self.DESCRIPTION, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+        _parser.add_argument("--picture", metavar="PNG", help="write the picture at the end to this file, without a window")
+        _parser.add_argument("--table", metavar="CSV", help="write the curves to this file, without a window")
+        _parser.add_argument("--pixels", type=int, default=800, help="width and height of the picture")
+        add_arguments(_parser, self.Settings)
+        _arguments = _parser.parse_args(argv)
+        try:
+            _settings = from_namespace(self.Settings, _arguments)
+            if not (_arguments.picture or _arguments.table):
+                self.window(_settings).run()
+                return 0
+            _settings, _scene = self.scene_of(_settings)
+            _state = self.finish(_settings, _scene)
+            if _arguments.picture:
+                from ..gui.picture import draw_lines, render_field
+                from ..util.png import save_png
+                _view, _scale = self.view(_state, _settings)
+                _picture = self.picture(_state, _settings, self.fineness(_settings)[-1])
+                _drawn = render_field(_picture, _arguments.pixels, _arguments.pixels, _view.size, _scale)
+                _lines = self.outlines(_state, _settings)
+                save_png(_arguments.picture, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(_state, _settings)))
+                print(": ".join(_w for _w in (_view.title, " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
+            if _arguments.table:
+                _names, _rows = self.table(_state, _settings, _scene)
+                with open(_arguments.table, "w", newline="") as f:
+                    _out = csv.writer(f)
+                    _out.writerow(_names)
+                    _out.writerows(_rows)
+            print(self.report(_state, _settings))
+        except (*self.ERRORS, ImportError) as _error:
+            print(f"{self.NAME}: {_error}", file=sys.stderr)
+            return 2
+        return 0
+
+    def window(self, settings):
+        return program()(self, settings)
+
+
+_program = None
+
+
+def program():
+    """The class of the window; made when first asked for, so that nothing else wants GTK."""
+    global _program
+    if _program is None:
+        from ..gui.window import Window
+        _program = type("Program", (_Program, Window), {})
+    return _program
+
+
+class _Program:
+    def __init__(self, simulator, settings):
+        self.simulator = _sim = simulator
+        if settings.example == "own" and not settings.scene and _sim.FIRST:
+            settings = dataclasses.replace(settings, example=_sim.FIRST)
+        super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1])
+        self.state, self.paused, self.scene = None, False, None
+        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines = None, {}, None, ".", "", None, "", None
+        if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
+            self.filed(settings.scene)
+        else:
+            self.changed(["scene" if settings.scene else "example"])
+
+    # ── what the user does ──
+
+    def changed(self, names):
+        _names, _s, _sim = set(names), self.settings, self.simulator
+        if "example" in _names and (_s.example != "own" or _sim.RESET):
+            self._folder = "."
+            for _name in _sim.RESET:
+                if getattr(_s, _name) != self._infos[_name].default:
+                    self.set(_name, self._infos[_name].default)
+            return self.write(_sim.EXAMPLES[_s.example].text, fresh=True, own=False)
+        if "scene" in _names:
+            return self.write(_s.scene)
+        self._arrange()
+        if _names <= _sim.LOOKS:
+            return self.submit("look", self.look)
+        _text = _s.scene
+        for _name in _names - _sim.LOOKS:       # the line that names a setting says what the slider says
+            _text = re.sub(rf"(?m)^(\s*{_name}\s+)(?!.*\b(?:at|where|outside|points|from)\b)\S+", lambda _m: _m[1] + str(getattr(_s, _name)), _text)     # noqa: B023
+        if _text != _s.scene:
+            self.set("scene", _text)
+        self.go(bool(_names & _sim.FRESH), _names)
+
+    def write(self, text, fresh=False, own=True):
+        """The scene is this text now."""
+        _before, _sim = self.scene, self.simulator
+        self.set("scene", text)
+        try:
+            _settings, _scene = _sim.scene_of(dataclasses.replace(self.settings, scene=text or "\n"), self._folder)
+        except (ValueError, OSError) as _error:
+            self._wrong = str(_error)           # it goes on as it was, and this stays in sight
+            return self.status(self._wrong)
+        self._wrong = ""
+        if own and self.settings.example != "own":
+            self.set("example", "own")
+        for _name in _scene.settings:
+            if getattr(self.settings, _name) != getattr(_settings, _name):
+                fresh |= _name in _sim.FRESH
+                self.set(_name, getattr(_settings, _name))
+        self.scene = _scene
+        self._arrange()
+        self.go(fresh or _before is None or self.begins(_before) != self.begins(_scene))
+
+    @staticmethod
+    def begins(scene):
+        """What a scene says of the beginning alone: when it changes, everything begins again."""
+        return getattr(scene, "start", None), {_k: _v.text for _k, _v in scene.formulas.items()}
+
+    def pressed(self, name):
+        if name == "pause":
+            self.paused = not self.paused
+        elif name == "again":
+            self.paused = False
+            self.go(True)
+        elif name == "file":
+            self.ask_file(say("A scene, a picture, an SVG, an STL or an OBJ", "장면, 그림, SVG, STL, OBJ"))
+
+    def filed(self, path):
+        _line = self.simulator.line_for(path)
+        if _line is not None:
+            return self.add(_line)
+        with open(path, encoding="utf-8") as f:
+            _text = f.read()
+        self._folder = os.path.dirname(os.path.abspath(path))
+        self.write(_text, fresh=True)
+
+    def picked(self, x):
+        _new = self.simulator.picked(x, self.settings)
+        for _name, _value in _new.items():
+            self.set(_name, _value)
+        if _new:
+            self.changed(list(_new))
+
+    def pointed(self, stage, x, y):
+        if stage == "begin":
+            self._from = x, y
+        if self._from is None or self.scene is None or not hasattr(self.settings, "tool"):
+            return
+        _a, _b, _tool = np.array(self._from), np.array([x, y]), self.settings.tool
+        if stage != "end":
+            _p = self.simulator.sketched(_tool, _a, _b)
+            self._sketch = NOTHING if _p is None else np.concatenate([_p[:-1], _p[1:], np.ones((len(_p) - 1, 1))], -1)
+            return self._lines()
+        self._from, self._sketch = None, None
+        self._lines()
+        if _tool == "erase":
+            _at = self.simulator.erased(self.scene, self.state, self.settings, x, y)
+            if _at is not None:
+                _lines = self.scene.text.splitlines()
+                del _lines[_at]
+                self.write("\n".join(_lines) + "\n")
+            return
+        _line = self.simulator.drawn(_tool, _a, _b, self.settings)
+        if _line:
+            self.add(_line)
+
+    def add(self, line):
+        """One more line; one that sets something takes the place of the line that did."""
+        _text, _head = self.settings.scene, line.split()[0]
+        if self.scene is not None and _head in self.scene.settings:
+            _lines = _text.splitlines()
+            _at = max((_i for _i, _l in enumerate(_lines) if _l.split()[:1] == [_head] and len(_l.split("#")[0].split()) == 2), default=None)
+            if _at is not None:
+                _lines[_at] = line
+                return self.write("\n".join(_lines) + "\n")
+        self.write(_text + ("" if not _text or _text.endswith("\n") else "\n") + line + "\n")
+
+    # ── beside the window ──
+
+    def _arrange(self):
+        """What of the panel counts now, and what is marked."""
+        _shown = self.simulator.relevant(self.settings)
+        if _shown is not None:
+            self.show_only(list(_shown))
+        _x = self.simulator.marker(self.settings)
+        if _x is not None:
+            self.marker(_x)
+
+    def go(self, fresh, names=None):
+        _settings, _scene, _sim = self.settings, self.scene, self.simulator
+        self.submit("run", lambda: self._guarded(lambda: self._play(_settings, _scene, fresh)))
+        if type(_sim).trace is not Simulator.trace and (names is None or set(names) - _sim.UNTRACED):
+            self.submit("trace", lambda: self._guarded(lambda: self._trace(_settings, _scene)))
+
+    def _guarded(self, work):
+        try:
+            work()
+        except self.simulator.ERRORS as _error:
+            if not self.cancelled():
+                self.status(str(_error))
+
+    def _play(self, settings, scene, fresh):
+        if fresh or self.state is None:
+            self.state, self._scale, self._tracers = None, {}, None
+        _run = self.simulator.play(settings, scene, self.state)
+        for _state, _passed in _run:
+            self.state = _state
+            self.look(_passed)
+            while self.paused and not self.cancelled():
+                time.sleep(0.05)
+            if self.cancelled():
+                return
+
+    def _trace(self, settings, scene):
+        for _curves in self.simulator.trace(settings, scene, self.cancelled):
+            if self.cancelled():
+                return
+            self.curves(_curves)
+
+    def look(self, passed=0.0):
+        """Shows what there is now; specks move on by the time that has passed."""
+        _state, _sim, _settings = self.state, self.simulator, self.settings
+        if _state is None:
+            return
+        for _fine in _sim.fineness(_settings):
+            _p = np.asarray(_sim.picture(_state, _settings, _fine))
+            _view, _scale = _sim.view(_state, _settings)
+            if _scale is None and not np.iscomplexobj(_p):
+                _there = np.abs(_p[np.isfinite(_p)])
+                _most = float(np.quantile(_there, 0.995)) if _there.size else 0.0
+                _scale = self._scale[_view.name] = max(_most, 0.98 * self._scale.get(_view.name, 0.0), 1e-6)       # not another one at each picture
+            self.legend(_view.title, _view.low, _view.middle, _view.high)
+            self.span(*_sim.span(_state, _settings), True)
+            self.magnitude(_view.size)
+            self.turning(_sim.TURN if np.iscomplexobj(_p) and not _view.size and getattr(_settings, "moving", True) else 0)
+            self.scale(_scale or 0.0)
+            self.field(_p)
+            if self.cancelled():
+                return
+        self._outlines = _sim.outlines(_state, _settings)
+        _flow = _sim.flow(_state, _settings)
+        if _flow is not None and passed:
+            if self._tracers is None:
+                self._tracers = Tracers(_sim.Scene.LOW, _sim.Scene.SIDE)
+            self._tracers.move(*_flow, passed)
+        self._lines()
+        _curves = _sim.curves(_state, _settings)
+        if _curves is not None:
+            self.curves(_curves)
+        self.status(self._wrong or _sim.report(_state, _settings))
+
+    def _lines(self):
+        _all = [_l for _l in (self._outlines, self._tracers and self._tracers.segments(), self._sketch) if _l is not None]
+        self.segments(np.concatenate(_all) if _all else NOTHING)

@@ -13,8 +13,13 @@ endif()
 find_package(Threads REQUIRED)
 set(M00NNY_DEVICE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
+# PLAIN after the name: it works on no card, and the card's layer is left out.
 function(m00nny_extension NAME)
-    file(GLOB SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/*.cpp" "${M00NNY_DEVICE_DIR}/*.cpp")
+    file(GLOB SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/*.cpp")
+    if (NOT "PLAIN" IN_LIST ARGN)
+        file(GLOB LAYER CONFIGURE_DEPENDS "${M00NNY_DEVICE_DIR}/*.cpp")
+        list(APPEND SOURCES ${LAYER})
+    endif()
     list(FILTER SOURCES EXCLUDE REGEX "/\\._[^/]*$")    # AppleDouble companions of a tree shared with macOS
     list(FILTER SOURCES EXCLUDE REGEX "/lanes\\.cpp$")
     # device/..., common/macros.h (the library's own way with the GIL), and the extension's own
@@ -28,6 +33,9 @@ function(m00nny_extension NAME)
         target_link_options(${NAME} PRIVATE -undefined dynamic_lookup)
     endif()
 
+    if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/lanes.cpp")
+        return()
+    endif()
     # csrc/lanes.cpp, the loops, once for each kind of processor, chosen when it runs
     set(VARIANTS "plain")
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
