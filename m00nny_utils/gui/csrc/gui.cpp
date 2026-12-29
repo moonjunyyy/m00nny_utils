@@ -200,12 +200,12 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", NULL};
     const char *title, *x_label = "", *y_label = "";
     PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOO", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOi", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {

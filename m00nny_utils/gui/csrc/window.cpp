@@ -254,6 +254,77 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         return text.get();
     }
 
+    // A new line begins under the one before, four places farther in after a colon; a tab is four places.
+    static gboolean indent(GtkTextView* view, bool line)
+    {
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
+        std::string put = "    ";
+        gtk_text_buffer_delete_selection(buffer, TRUE, TRUE);
+        if (line)
+        {
+            GtkTextIter from, to;
+            gtk_text_buffer_get_iter_at_mark(buffer, &to, gtk_text_buffer_get_insert(buffer));
+            from = to;
+            gtk_text_iter_set_line_offset(&from, 0);
+            const std::unique_ptr<char, Free> held(gtk_text_buffer_get_text(buffer, &from, &to, FALSE));
+            const std::string before = held.get();
+            const std::size_t in = std::min(before.find_first_not_of(' '), before.size()), last = before.find_last_not_of(' ');
+            put = "\n" + std::string(in, ' ') + (last != std::string::npos && before[last] == ':' ? "    " : "");
+        }
+        gtk_text_buffer_insert_at_cursor(buffer, put.c_str(), -1);
+        gtk_text_view_scroll_mark_onscreen(view, gtk_text_buffer_get_insert(buffer));
+        return TRUE;
+    }
+
+    // Colours for comments, words in quotation marks, numbers and what is called: they read alike in a script and in the text of a scene.
+    static void painted(GtkTextBuffer* buffer)
+    {
+        static const struct { const char *name, *color; } kinds[] = {{"comment", "#7a7f87"}, {"quoted", "#2f7d4f"}, {"number", "#a3472c"}, {"word", "#2a5da8"}};
+        for (const auto& kind : kinds) gtk_text_buffer_create_tag(buffer, kind.name, "foreground", kind.color, nullptr);
+        const auto paint = +[](GtkTextBuffer* b, gpointer)
+        {
+            static const std::vector<std::string> words = {"for", "in", "if", "elif", "else", "def", "return", "while", "import", "from", "as", "and", "or", "not", "lambda", "with", "True", "False", "None"};
+            GtkTextIter first, last;
+            gtk_text_buffer_get_bounds(b, &first, &last);
+            gtk_text_buffer_remove_all_tags(b, &first, &last);
+            const std::unique_ptr<char, Free> held(gtk_text_buffer_get_text(b, &first, &last, FALSE));
+            const std::string text = held.get();
+            const auto letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; };
+            const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+            const auto tag = [&](std::size_t from, std::size_t to, const char* name)
+            {
+                GtkTextIter a, z;
+                gtk_text_buffer_get_iter_at_offset(b, &a, static_cast<int>(g_utf8_strlen(text.c_str(), static_cast<gssize>(from))));
+                gtk_text_buffer_get_iter_at_offset(b, &z, static_cast<int>(g_utf8_strlen(text.c_str(), static_cast<gssize>(to))));
+                gtk_text_buffer_apply_tag_by_name(b, name, &a, &z);
+            };
+            for (std::size_t i = 0; i < text.size();)
+            {
+                std::size_t j = i + 1;
+                if (text[i] == '#') { j = std::min(text.find('\n', i), text.size()); tag(i, j, "comment"); }
+                else if (text[i] == '"' || text[i] == '\'')
+                {
+                    while (j < text.size() && text[j] != text[i] && text[j] != '\n') j++;
+                    j = std::min(j + 1, text.size());
+                    tag(i, j, "quoted");
+                }
+                else if (letter(text[i]))
+                {
+                    while (j < text.size() && (letter(text[j]) || digit(text[j]))) j++;
+                    if (std::find(words.begin(), words.end(), text.substr(i, j - i)) != words.end()) tag(i, j, "word");
+                }
+                else if (digit(text[i]))
+                {
+                    while (j < text.size() && (digit(text[j]) || text[j] == '.' || text[j] == 'e')) j++;
+                    tag(i, j, "number");
+                }
+                i = j;
+            }
+        };
+        g_signal_connect(buffer, "changed", G_CALLBACK(paint), nullptr);
+        paint(buffer, nullptr);
+    }
+
     GtkWidget* widget_for(Entry& entry)
     {
         const Control& c = entry.control;
@@ -366,7 +437,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
             g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType held, Entry* e) -> gboolean
             {
-                if ((key != GDK_KEY_Return && key != GDK_KEY_KP_Enter) || !(held & (GDK_CONTROL_MASK | GDK_META_MASK))) return FALSE;
+                const bool enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter;
+                const bool with = held & (GDK_CONTROL_MASK | GDK_META_MASK);
+                if (!with && (enter || key == GDK_KEY_Tab)) return indent(GTK_TEXT_VIEW(e->lines), enter);
+                if (!enter || !with) return FALSE;
                 e->state->changed(e->control.name, lines_of(*e));
                 return TRUE;
             }), &entry);
@@ -377,6 +451,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
             gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
             gtk_widget_set_size_request(scroll, -1, 190);
+            gtk_widget_set_vexpand(scroll, TRUE);
+            painted(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)));
             return scroll;
         }
         default:
@@ -979,10 +1055,17 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         if (!options.groups.empty())
         {
-            gtk_box_append(GTK_BOX(row), build_steps());
-            gtk_box_append(GTK_BOX(row), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+            GtkWidget* sides = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);       // what is between them can be drawn aside
+            gtk_paned_set_start_child(GTK_PANED(sides), build_steps());
+            gtk_paned_set_end_child(GTK_PANED(sides), shown);
+            gtk_paned_set_resize_start_child(GTK_PANED(sides), FALSE);
+            gtk_paned_set_shrink_start_child(GTK_PANED(sides), FALSE);
+            gtk_paned_set_shrink_end_child(GTK_PANED(sides), FALSE);
+            if (options.panel > 0) gtk_paned_set_position(GTK_PANED(sides), options.panel);
+            gtk_widget_set_hexpand(sides, TRUE);
+            gtk_box_append(GTK_BOX(row), sides);
         }
-        gtk_box_append(GTK_BOX(row), shown);
+        else gtk_box_append(GTK_BOX(row), shown);
         if (options.groups.empty() && !options.controls.empty())
         {
             gtk_box_append(GTK_BOX(row), gtk_separator_new(GTK_ORIENTATION_VERTICAL));

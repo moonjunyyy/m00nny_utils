@@ -91,6 +91,15 @@ def file():
     return param(False, button=True, label=say("File ..", "파일 .."), group="begin", help="A scene, a picture, an SVG, an STL or an OBJ; or drop it on the window")
 
 
+def save():
+    return param(False, button=True, label=say("Save", "저장"), group="begin", help="Writes the text beside where the program was started, under a name that is not taken")
+
+
+def script():
+    """In place of scene(), for a program whose Scene reads a script (SCRIPT = True)."""
+    return param("", lines=True, names=[say("Run  (Ctrl+Enter)", "실행  (Ctrl+Enter)")], label=say("Script", "스크립트"), group="script", help="What stands there and what is put on, as code: a file, or the text itself")
+
+
 def scene():
     return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene, as a text", "장면 글"), group="scene",
                  help="What stands there and how it is: a file, or the text itself (see the readme)")
@@ -115,6 +124,8 @@ class Simulator:
     FRESH = frozenset()                         # that ask for another beginning; after the others it goes on from where it is
     RESET = frozenset()                         # that an example begins with as they were at first, where it does not name them
     UNTRACED = frozenset()                      # that `trace` does not depend on
+    SCRIPT = ""                                 # how a file of it ends, where the scene is a script: no setting is a line of it
+    PANEL = 0                                   # how wide the steps are at first; 0: as usual
     TURN = 0.0                                  # seconds of a turn of the phase, of complex pictures
     SIZE = (1260, 960)
 
@@ -256,6 +267,10 @@ class Simulator:
 
     # ── what it does not need to say again ──
 
+    def read(self, text):
+        """The text of a scene as it is written now, of one that may be from an earlier version."""
+        return text
+
     def scene_of(self, settings, folder=None):
         """The settings with what the scene says of them, and the scene: its text, the file it is in, or the example's.
         folder: where the files it names are, when the setting is the text itself."""
@@ -264,6 +279,7 @@ class Simulator:
             _folder = os.path.dirname(os.path.abspath(_text))
             with open(_text, encoding="utf-8") as f:
                 _text = f.read()
+        _text = self.read(_text)
         _own = {"example", "scene", "tool", *self.LOOKS}
         _infos = {_p.name: _p for _p in describe(settings) if not _p.button and _p.name not in _own}
         _scene = self.Scene(_text, _folder, {_n: _p.type for _n, _p in _infos.items()})
@@ -327,11 +343,11 @@ class _Program:
         if settings.example == "own" and not settings.scene and _sim.FIRST:
             settings = dataclasses.replace(settings, example=_sim.FIRST)
         super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1],
-                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()])
+                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=_sim.PANEL)
         self.state, self.paused, self.scene = None, False, None
         self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0)
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
-            self.filed(settings.scene)
+            self._open(settings.scene)
         else:
             self.changed(["scene" if settings.scene else "example"])
 
@@ -344,6 +360,7 @@ class _Program:
             for _name in _sim.RESET:
                 if getattr(_s, _name) != self._infos[_name].default:
                     self.set(_name, self._infos[_name].default)
+            self.submit("file", lambda: None)   # no file is followed any more
             return self.write(_sim.EXAMPLES[_s.example].text, fresh=True, own=False)
         if "scene" in _names:
             return self.write(_s.scene)
@@ -351,7 +368,7 @@ class _Program:
         if _names <= _sim.LOOKS:
             return self.submit("look", self.look)
         _text = _s.scene
-        for _name in _names - _sim.LOOKS:       # the line that names a setting says what the slider says
+        for _name in _names - _sim.LOOKS if not _sim.SCRIPT else ():       # the line that names a setting says what the slider says
             _text = re.sub(rf"(?m)^(\s*{_name}\s+)(?!.*\b(?:at|where|outside|points|from)\b)\S+", lambda _m: _m[1] + str(getattr(_s, _name)), _text)     # noqa: B023
         if _text != _s.scene:
             self.set("scene", _text)
@@ -360,6 +377,7 @@ class _Program:
     def write(self, text, fresh=False, own=True):
         """The scene is this text now."""
         _before, _sim = self.scene, self.simulator
+        text = _sim.read(text)
         self.set("scene", text)
         try:
             _settings, _scene = _sim.scene_of(dataclasses.replace(self.settings, scene=text or "\n"), self._folder)
@@ -389,16 +407,41 @@ class _Program:
             self.paused = False
             self.go(True)
         elif name == "file":
-            self.ask_file(say("A scene, a picture, an SVG, an STL or an OBJ", "장면, 그림, SVG, STL, OBJ"))
+            self.ask_file(say("A script", "스크립트") if self.simulator.SCRIPT else say("A scene, a picture, an SVG, an STL or an OBJ", "장면, 그림, SVG, STL, OBJ"))
+        elif name == "save":
+            _end, _n = self.simulator.SCRIPT or ".txt", 1
+            while os.path.exists(f"{self.simulator.NAME}-{_n}{_end}"):
+                _n += 1
+            _path = os.path.abspath(f"{self.simulator.NAME}-{_n}{_end}")
+            with open(_path, "x", encoding="utf-8") as f:
+                f.write(self.settings.scene)
+            self.status(say(f"Saved: {_path}", f"저장함: {_path}"))
 
     def filed(self, path):
         _line = self.simulator.line_for(path)
         if _line is not None:
             return self.add(_line)
+        self._open(path)
+
+    def _open(self, path):
+        """The scene is that file, and follows it: who writes it in an editor of their own sees it here each time it is saved."""
         with open(path, encoding="utf-8") as f:
             _text = f.read()
         self._folder = os.path.dirname(os.path.abspath(path))
         self.write(_text, fresh=True)
+        self.submit("file", lambda: self._follow_file(path, _text))
+
+    def _follow_file(self, path, text):
+        while not self.cancelled():
+            time.sleep(0.3)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    _now = f.read()
+            except OSError:                     # an editor may be putting it anew
+                continue
+            if _now != text and not self.cancelled():
+                text = _now
+                self.set("scene", _now, tell=True)
 
     def picked(self, x):
         _new = self.simulator.picked(x, self.settings)
@@ -410,11 +453,11 @@ class _Program:
     def pointed(self, stage, x, y):
         if stage == "begin":
             self._from = x, y
-        if self._from is None or self.scene is None or not hasattr(self.settings, "tool"):
+        if self._from is None or self.scene is None:
             return
-        _a, _b, _tool = np.array(self._from), np.array([x, y]), self.settings.tool
+        _a, _b, _tool = np.array(self._from), np.array([x, y]), getattr(self.settings, "tool", None)
         if stage != "end":
-            _p = self.simulator.sketched(_tool, _a, _b)
+            _p = None if _tool is None else self.simulator.sketched(_tool, _a, _b)
             self._sketch = NOTHING if _p is None else np.concatenate([_p[:-1], _p[1:], np.ones((len(_p) - 1, 1))], -1)
             return self._lines()
         self._from, self._sketch = None, None
@@ -432,7 +475,7 @@ class _Program:
                 self.set(_name, _value)
             if _new:
                 return self.changed(list(_new))
-        _line = self.simulator.drawn(_tool, _a, _b, self.settings)
+        _line = None if _tool is None else self.simulator.drawn(_tool, _a, _b, self.settings)
         if _line:
             self.add(_line)
 

@@ -30,12 +30,12 @@ class Window(native.Window):
     def __new__(cls, *_, **__):
         return super().__new__(cls)
 
-    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=()):
+    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0):
         """groups: (name, title, text) of the steps of the panel, which is then on the left; a setting says its group (util.params)."""
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked, self.pointed, self.filed, list(groups))
+                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel)
         for _p in self._infos.values():
             if _p.tiles:
                 for _i, _choice in enumerate(_p.choices):

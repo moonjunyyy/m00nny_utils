@@ -72,7 +72,7 @@ using Segment = std::array<float, 5>;       // from x, y to x, y in the field's 
 struct WindowOptions
 {
     std::string title, x_label, y_label;
-    int width = 1180, height = 860;
+    int width = 1180, height = 860, panel = 0;      // panel: how wide the steps are at first; 0: as usual
     std::vector<Control> controls;
     std::vector<Group> groups;          // in their order; none: one panel on the right
 };

@@ -6,6 +6,8 @@
 ## 1.4.0
 
 - `simulator`: 창이 시뮬레이션 툴의 순서를 따른다. 프로그램이 `GROUPS` 로 단계를 정하면 왼쪽에 단계 목록(이름 아래에 지금 값)과 고른 단계의 설정이, 그림 위에 보기가 놓인다. 없으면 예전 배치다. 새로: `unit`, `axes`, `clicked`, `summary`, `View.unit`.
+- `simulator`: 장면이 스크립트인 프로그램(`SCRIPT = ".py"`, `program.script()`), 연 파일을 따라가기, 저장, `read`(예전 글을 지금 말로).
+- `gui`: 여러 줄 글에 색(주석 · 따옴표 · 수 · 예약어), 줄 맞춤 들여쓰기, 끌어서 옮기는 경계.
 - `simulator.lines`: 등고선(`contours`), 점을 잇는 선(`along`), 둥근 간격(`steps`).
 - `util.params`: `param` 에 `unit`, `group`. `util.units`: 접두어를 붙인 단위(`prefixed`, `said`).
 - `gui`: 자와 범례의 단위, 포인터 자리의 값, 슬라이더 곁의 숫자 칸(로그 슬라이더도 직접 친다), `summary`, `step`, `axes`.

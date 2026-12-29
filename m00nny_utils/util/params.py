@@ -75,7 +75,7 @@ def add_arguments(parser, settings):
         if _p.button:
             continue
         _flag = "--" + _p.name.replace("_", "-")
-        _help = (_p.help or _p.label) + (f" [{_p.unit}]" if _p.unit else "") + f" (default: {_p.default})"
+        _help = (_p.help or _p.label).replace("%", "%%") + (f" [{_p.unit}]".replace("%", "%%") if _p.unit else "") + f" (default: {_p.default})"
         if _p.type is bool:
             parser.add_argument(_flag, dest=_p.name, action=argparse.BooleanOptionalAction, default=_p.default, help=_help)
         else:
