@@ -152,6 +152,10 @@ class Simulator:
         """(velocity [2][x][y], solid [x][y] or None) that carries specks over the picture, or None."""
         return None
 
+    def outlines(self, state, settings):
+        """Lines that stay over the picture, such as round what stands in it: [n][5] x0, y0, x1, y1, how dark (0 .. 1), or None."""
+        return None
+
     def span(self, state, settings):
         """x0, x1, y0, y1 of the picture."""
         _s = self.Scene
@@ -251,11 +255,13 @@ class Simulator:
             _settings, _scene = self.scene_of(_settings)
             _state = self.finish(_settings, _scene)
             if _arguments.picture:
-                from ..gui.picture import render_field
+                from ..gui.picture import draw_lines, render_field
                 from ..util.png import save_png
                 _view, _scale = self.view(_state, _settings)
                 _picture = self.picture(_state, _settings, self.fineness(_settings)[-1])
-                save_png(_arguments.picture, render_field(_picture, _arguments.pixels, _arguments.pixels, _view.size, _scale))
+                _drawn = render_field(_picture, _arguments.pixels, _arguments.pixels, _view.size, _scale)
+                _lines = self.outlines(_state, _settings)
+                save_png(_arguments.picture, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(_state, _settings)))
                 print(": ".join(_w for _w in (_view.title, " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
             if _arguments.table:
                 _names, _rows = self.table(_state, _settings, _scene)
@@ -292,7 +298,7 @@ class _Program:
             settings = dataclasses.replace(settings, example=_sim.FIRST)
         super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1])
         self.state, self.paused, self.scene = None, False, None
-        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told = None, {}, None, ".", "", None, ""
+        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines = None, {}, None, ".", "", None, "", None
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
             self.filed(settings.scene)
         else:
@@ -466,6 +472,7 @@ class _Program:
             self.field(_p)
             if self.cancelled():
                 return
+        self._outlines = _sim.outlines(_state, _settings)
         _flow = _sim.flow(_state, _settings)
         if _flow is not None and passed:
             if self._tracers is None:
@@ -478,5 +485,5 @@ class _Program:
         self.status(self._wrong or _sim.report(_state, _settings))
 
     def _lines(self):
-        _all = [_l for _l in (self._tracers and self._tracers.segments(), self._sketch) if _l is not None]
+        _all = [_l for _l in (self._outlines, self._tracers and self._tracers.segments(), self._sketch) if _l is not None]
         self.segments(np.concatenate(_all) if _all else NOTHING)

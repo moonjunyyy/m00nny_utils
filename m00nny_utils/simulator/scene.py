@@ -18,7 +18,7 @@ import shlex
 import numpy as np
 
 from ..util.words import say
-from . import files
+from . import files, vectors
 
 FLAT = ("circle", "ball", "box", "line", "polygon", "picture", "drawing", "model", "where")
 NUMBERS = {"at": 3, "size": 3, "turn": 1, "from": 3, "to": 3, "width": 1, "points": None}
@@ -211,6 +211,14 @@ class Scene:
             _p = np.array(_g["points"]).reshape(-1, 2)
             _a = math.radians(_g.get("turn", 0))
             return (_p - (_p.min(0) + _p.max(0)) / 2) @ [[math.cos(_a), math.sin(_a)], [-math.sin(_a), math.cos(_a)]]
+        if item.shape == "picture":             # its own curves, not dots of dots
+            _shapes, _wide, _high = vectors.outlines(_g["file"])
+            _p = max((_l for _lines, _ in _shapes for _l in _lines), key=lambda _l: abs((_l[:, 0] * np.roll(_l[:, 1], -1) - np.roll(_l[:, 0], -1) * _l[:, 1]).sum()))
+            _s = _g["size"]
+            _w, _h = _s[0], _s[1] if len(_s) > 1 else _s[0] * _high / _wide
+            _p = np.stack([(_p[:, 0] / _wide - 0.5) * _w, (0.5 - _p[:, 1] / _high) * _h], -1)
+            _a = math.radians(_g.get("turn", 0))
+            return _p @ [[math.cos(_a), math.sin(_a)], [-math.sin(_a), math.cos(_a)]]
         if "size" in _g:
             _half = 0.5 * np.hypot(*(_g["size"][:2] if len(_g["size"]) > 1 else _g["size"] * 2)) if item.shape not in ("picture", "model", "drawing") else 1.5 * max(_g["size"][:2])
         elif "from" in _g:
@@ -283,7 +291,7 @@ class Scene:
         _key = (item.shape, _g.get("file"), tuple(sorted(_g.get("views", {}).items())), _fine if item.shape != "picture" else 0)
         if _key not in self._bodies:
             if item.shape == "picture":
-                _marks, _wide = files.marks(_g["file"])
+                _marks, _wide = vectors.marks(_g["file"])        # smooth, however few dots it has
                 self._bodies[_key] = _marks[::-1].T, np.array([1.0, 1 / _wide])
             else:
                 self._bodies[_key] = files.body(_g["file"], _fine) if item.shape == "model" else files.views(_g["views"], _fine)

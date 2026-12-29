@@ -28,6 +28,11 @@ def marks(path):
 
 
 def _darkness(path):
+    return np.ascontiguousarray(ink(path) > 0.5, np.uint8)
+
+
+def ink(path):
+    """How dark each dot of a picture is, 0 .. 1 [height][width]; what is transparent is nothing."""
     try:
         _pixels = png(path)
     except _NotOurs:
@@ -37,7 +42,7 @@ def _darkness(path):
     _light = _pixels[..., :3].mean(-1)
     if _pixels.shape[-1] == 4:
         _light = 1 - (1 - _light) * _pixels[..., 3]
-    return np.ascontiguousarray(_light < 0.5, np.uint8)
+    return 1 - _light
 
 
 class _NotOurs(Exception):
@@ -45,7 +50,7 @@ class _NotOurs(Exception):
 
 
 def png(path):
-    """uint8 [height][width][3 or 4] of a PNG, with the standard library alone (8 bits, not interlaced)."""
+    """uint8 [height][width][3 or 4] of a PNG, with the standard library alone (8 bits or fewer, not interlaced)."""
     with open(path, "rb") as f:
         _data = f.read()
     if _data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -57,7 +62,7 @@ def png(path):
         _at += 12 + _size
         if _kind == b"IHDR":
             _width, _height, _bits, _color, _, _, _laced = struct.unpack(">IIBBBBB", _part)
-            if _bits != 8 or _laced:
+            if _bits > 8 or _laced:
                 raise _NotOurs
         elif _kind == b"PLTE":
             _palette = np.frombuffer(_part, np.uint8).reshape(-1, 3)
@@ -66,8 +71,8 @@ def png(path):
         elif _kind == b"IDAT":
             _packed.append(_part)
     _step = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[_color]
-    _raw = np.frombuffer(zlib.decompress(b"".join(_packed)), np.uint8).reshape(_height, 1 + _width * _step)
-    _rows, _before = np.empty((_height, _width * _step), np.uint8), np.zeros(_width * _step, np.uint8)
+    _raw = np.frombuffer(zlib.decompress(b"".join(_packed)), np.uint8).reshape(_height, -1)
+    _rows, _before = np.empty((_height, _raw.shape[1] - 1), np.uint8), np.zeros(_raw.shape[1] - 1, np.uint8)
     for _y in range(_height):
         _way, _row = _raw[_y, 0], _raw[_y, 1:]
         if _way == 1:
@@ -77,6 +82,9 @@ def png(path):
         elif _way in (3, 4):
             _row = _filtered(_way, _row.tobytes(), _before.tobytes(), _step)
         _rows[_y] = _before = _row
+    if _bits < 8:                               # several dots in a byte
+        _rows = np.unpackbits(_rows, axis=1).reshape(_height, -1, _bits)[:, :_width] @ (1 << np.arange(_bits)[::-1])
+        _rows = (_rows if _color == 3 else _rows * 255 // ((1 << _bits) - 1)).astype(np.uint8)
     _rows = _rows.reshape(_height, _width, _step)
     if _color == 3:
         _all = np.full((len(_palette), 4), 255, np.uint8)
