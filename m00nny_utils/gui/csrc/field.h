@@ -1,6 +1,7 @@
 #ifndef LIBM00NNY_GUI_FIELD_H
 #define LIBM00NNY_GUI_FIELD_H
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,11 @@ public:
 
     void set(std::shared_ptr<const FieldImage> image);
     void draw(int width, int height, float phase);   // in the current context
+    float end() const { return scale > 0 ? scale : image ? image->scale : 1.0f; }   // the value at the end of the palette
+    // the part of a width x height view the field takes: left, top, right, bottom in shares of it
+    std::array<float, 4> place(int width, int height) const;
+    static std::array<float, 3> shade(bool magnitude, float share);                 // of the palette, 0 .. 1
+    bool shown() const { return image != nullptr; }
     void release();                                  // the OpenGL objects, in their context
 
 private:

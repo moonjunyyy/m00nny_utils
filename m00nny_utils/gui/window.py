@@ -13,10 +13,13 @@ The window, its drawing and its workers are C++ (csrc/). Here the settings are r
 """
 import dataclasses
 
+import numpy as np
+
 from ..util.params import describe
 from .native import native
 from .picture import _plain, plain_curves
 
+# legend(title, low, middle, high), span(x0, x1, y0, y1, ruler), scale(value) and ask_file(title) are the C++ window's own.
 _KINDS = {bool: "switch", int: "integer", float: "real"}
 
 
@@ -30,7 +33,12 @@ class Window(native.Window):
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked)
+                         self._changed, self.picked, self.pointed, self.filed)
+        for _p in self._infos.values():
+            if _p.tiles:
+                for _i, _choice in enumerate(_p.choices):
+                    self.glyph(_p.name, _i, _strokes(_p.glyph(_choice)))
+        self._follow(self._infos)
 
     # what a program fills in; both are called by the window's thread and should return soon
 
@@ -39,6 +47,19 @@ class Window(native.Window):
 
     def picked(self, x):
         """The user points at this x of the curves."""
+
+    def pointed(self, stage, x, y):
+        """The button is pressed on the field ("begin"), moved ("move") or let go ("end") at x, y of its span."""
+
+    def filed(self, path):
+        """A file was dropped on the window, or chosen after ask_file."""
+
+    def pressed(self, name):
+        """A button of the panel (param(False, button=True))."""
+
+    def segments(self, rows):
+        """Lines over the field: x, y, x, y, how dark (0 .. 1) each."""
+        super().segments(np.ascontiguousarray(rows, np.float32).reshape(-1, 5))
 
     def field(self, values):
         super().field(_plain(values))
@@ -52,11 +73,18 @@ class Window(native.Window):
         _info = self._infos[name]
         if not tell:
             self.settings = dataclasses.replace(self.settings, **{name: value})
+            self._follow([name])
         super().set(name, self._kind(_info), self._to_control(_info, value), tell)
+
+    def _follow(self, names):
+        """The glyphs beside these controls, as their values are now."""
+        for _p in (self._infos[_name] for _name in names):
+            if _p.glyph is not None and not _p.tiles:
+                self.glyph(_p.name, -1, _strokes(_p.glyph(getattr(self.settings, _p.name))))
 
     @staticmethod
     def _kind(info):
-        return "choice" if info.choices is not None else _KINDS.get(info.type, "text")
+        return "button" if info.button else "lines" if info.lines else "choice" if info.choices is not None else _KINDS.get(info.type, "text")
 
     @staticmethod
     def _to_control(info, value):
@@ -64,12 +92,26 @@ class Window(native.Window):
 
     def _control(self, info):
         return (info.name, info.label, info.help, self._kind(info), self._to_control(info, info.default), info.low, info.high,
-                info.step, [str(_c) for _c in info.choices or ()])
+                info.step, [str(_c) for _c in info.names or info.choices or ()], info.log, info.tiles, info.more,
+                info.glyph is not None and not info.tiles)
 
     def _changed(self, changes):
+        for _name in [_n for _n in changes if self._infos[_n].button]:
+            del changes[_name]
+            self.pressed(_name)
         _values = {_name: self._infos[_name].choices[_value] if self._infos[_name].choices is not None
                    else self._infos[_name].type(_value) for _name, _value in changes.items()}
         _values = {_name: _value for _name, _value in _values.items() if getattr(self.settings, _name) != _value}
         if _values:
             self.settings = dataclasses.replace(self.settings, **_values)
+            self._follow(_values)
             self.changed(list(_values))
+
+
+def _strokes(glyph):
+    """(points, width, fill, color) each, of what a glyph gave: points alone, or with what is not the usual."""
+    _all = []
+    for _one in glyph:
+        _points, _width, _fill, _color = (*_one, *(1.5, False, None)[len(_one) - 1:]) if isinstance(_one, tuple) else (_one, 1.5, False, None)
+        _all.append((np.ascontiguousarray(_points, np.float32).reshape(-1, 2), float(_width), bool(_fill), _color))
+    return _all

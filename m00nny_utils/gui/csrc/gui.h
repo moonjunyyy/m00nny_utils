@@ -13,7 +13,7 @@ struct WindowObject
 {
     PyObject_HEAD
     m00nny::gui::Window* window;
-    PyObject *on_change, *on_pick;
+    PyObject *on_change, *on_pick, *on_point, *on_file;
 };
 
 extern "C" {
@@ -26,6 +26,12 @@ PyObject* Window_run         (WindowObject *self, PyObject *ignored);
 PyObject* Window_quit        (WindowObject *self, PyObject *ignored);
 PyObject* Window_field       (WindowObject *self, PyObject *values);
 PyObject* Window_magnitude   (WindowObject *self, PyObject *on);
+PyObject* Window_scale       (WindowObject *self, PyObject *value);
+PyObject* Window_legend      (WindowObject *self, PyObject *args);
+PyObject* Window_span        (WindowObject *self, PyObject *args);
+PyObject* Window_segments    (WindowObject *self, PyObject *values);
+PyObject* Window_glyph       (WindowObject *self, PyObject *args);
+PyObject* Window_ask_file    (WindowObject *self, PyObject *title);
 PyObject* Window_turning     (WindowObject *self, PyObject *seconds);
 PyObject* Window_curves      (WindowObject *self, PyObject *list);
 PyObject* Window_marker      (WindowObject *self, PyObject *x);
@@ -48,6 +54,12 @@ static PyMethodDef Window_methods[] =
     {"quit",      (PyCFunction)Window_quit,      METH_NOARGS,  "Ends run. This and the rest may be called from any thread."},
     {"field",     (PyCFunction)Window_field,     METH_O,       "Shows a field: rows of real or complex numbers, the lowest first; NaN is solid."},
     {"magnitude", (PyCFunction)Window_magnitude, METH_O,       "Shows the size of the field, or one phase of it."},
+    {"scale",     (PyCFunction)Window_scale,     METH_O,       "The value that takes the end of the colours; 0: each field's own."},
+    {"legend",    (PyCFunction)Window_legend,    METH_VARARGS, "(title, low, middle, high): what the colours mean, over the field."},
+    {"span",      (PyCFunction)Window_span,      METH_VARARGS, "(x0, x1, y0, y1, ruler): where the field lies; ruler: with numbers along its edges."},
+    {"segments",  (PyCFunction)Window_segments,  METH_O,       "Lines over the field: rows of x, y, x, y, how dark, 32-bit."},
+    {"glyph",     (PyCFunction)Window_glyph,     METH_VARARGS, "(name, choice or -1, strokes): the small picture of a control; a stroke is (points, width, fill, color or None)."},
+    {"ask_file",  (PyCFunction)Window_ask_file,  METH_O,       "Lets the user choose a file; on_file hears of it, as of one dropped on the window."},
     {"turning",   (PyCFunction)Window_turning,   METH_O,       "Seconds of one turn of the phase; 0 holds it still."},
     {"curves",    (PyCFunction)Window_curves,    METH_O,       "Shows curves: (x, y, name) each."},
     {"marker",    (PyCFunction)Window_marker,    METH_O,       "Marks an x on the curves, or None."},

@@ -113,9 +113,8 @@ void FieldView::draw(int width, int height, float phase)
         gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGB32F, image->width, image->height, 0, gl::RGB, gl::FLOAT, image->texels.data());
         stale = false;
     }
-    const float ratio = (static_cast<float>(image->width) / image->height) / (static_cast<float>(width) / height);
-    const float w = std::min(1.0f, ratio), h = std::min(1.0f, 1.0f / ratio);
-    const float low[2] = {(1 - w) / 2, (1 - h) / 2}, high[2] = {(1 + w) / 2, (1 + h) / 2};
+    const std::array<float, 4> box = place(width, height);
+    const float low[2] = {box[0], 1 - box[3]}, high[2] = {box[2], 1 - box[1]};
     program->use();
     program->texture("field", 0, texture);
     program->set("box_low", low, 2);
@@ -123,13 +122,31 @@ void FieldView::draw(int width, int height, float phase)
     program->set("palette", magnitude ? SEQUENTIAL[0] : DIVERGING[0], 3, PALETTE_SIZE);
     program->set("solid", SOLID, 3);
     program->set("background", BACKGROUND, 3);
-    program->set("scale", scale > 0 ? scale : image->scale);
+    program->set("scale", end());
     program->set("phase", phase);
     program->set("magnitude", static_cast<int>(magnitude));
     gl::BindVertexArray(vertices);
     gl::DrawArrays(gl::TRIANGLES, 0, 3);
     gl::BindVertexArray(0);
     gl::check("FieldView.draw");
+}
+
+std::array<float, 4> FieldView::place(int width, int height) const
+{
+    if (!image || width <= 0 || height <= 0) return {0, 0, 1, 1};
+    const float ratio = (static_cast<float>(image->width) / image->height) / (static_cast<float>(width) / height);
+    const float w = std::min(1.0f, ratio), h = std::min(1.0f, 1.0f / ratio);
+    return {(1 - w) / 2, (1 - h) / 2, (1 + w) / 2, (1 + h) / 2};
+}
+
+std::array<float, 3> FieldView::shade(bool magnitude, float share)
+{
+    const auto& palette = magnitude ? SEQUENTIAL : DIVERGING;
+    const float s = std::clamp(share, 0.0f, 1.0f) * (PALETTE_SIZE - 1);
+    const int k = std::min(static_cast<int>(s), PALETTE_SIZE - 2);
+    std::array<float, 3> color;
+    for (int c = 0; c < 3; c++) color[c] = palette[k][c] + (palette[k + 1][c] - palette[k][c]) * (s - k);
+    return color;
 }
 
 void FieldView::release()

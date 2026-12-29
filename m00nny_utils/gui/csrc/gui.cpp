@@ -117,7 +117,8 @@ Value value_of(PyObject* object, Control::Kind kind)
 {
     switch (kind)
     {
-    case Control::SWITCH: return PyObject_IsTrue(object) == 1;
+    case Control::SWITCH:
+    case Control::BUTTON: return PyObject_IsTrue(object) == 1;
     case Control::CHOICE:
     case Control::INTEGER:
     {
@@ -138,16 +139,19 @@ PyObject* object_of(const Value& value)
     return PyUnicode_FromString(std::get<std::string>(value).c_str());
 }
 
-// (name, label, help, kind, value, low, high, step, choices)
+// (name, label, help, kind, value, low, high, step, choices, log, tiles, more, glyph)
 Control control_of(PyObject* object)
 {
     const Ref item(checked(PySequence_Tuple(object)));
     const char *name, *label, *help, *kind;
     PyObject *value, *low, *high, *step, *choices;
-    if (!PyArg_ParseTuple(item, "ssssOOOOO", &name, &label, &help, &kind, &value, &low, &high, &step, &choices)) throw PythonError();
+    int log, tiles, more, glyph;
+    if (!PyArg_ParseTuple(item, "ssssOOOOOpppp", &name, &label, &help, &kind, &value, &low, &high, &step, &choices,
+                          &log, &tiles, &more, &glyph)) throw PythonError();
     static const struct { const char* name; Control::Kind kind; } kinds[] = {{"switch", Control::SWITCH}, {"choice", Control::CHOICE},
-        {"integer", Control::INTEGER}, {"real", Control::REAL}, {"text", Control::TEXT}};
+        {"integer", Control::INTEGER}, {"real", Control::REAL}, {"text", Control::TEXT}, {"lines", Control::LINES}, {"button", Control::BUTTON}};
     Control control;
+    control.log = log != 0, control.tiles = tiles != 0, control.more = more != 0, control.glyph = glyph != 0;
     control.name = name, control.label = label, control.help = help;
     bool known = false;
     for (const auto& one : kinds)
@@ -196,12 +200,12 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", NULL};
     const char *title, *x_label = "", *y_label = "";
-    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None;
+    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOO", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOO", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {
@@ -233,6 +237,20 @@ Window_init
             const Ref answer(PyObject_CallFunction(self->on_pick, "d", x));
             tell_error(self->window);
         };
+        self->on_point = on_point == Py_None ? NULL : Py_NewRef(on_point);
+        self->on_file = on_file == Py_None ? NULL : Py_NewRef(on_file);
+        if (self->on_point) window->on_point = [self](const std::string& stage, double x, double y)
+        {
+            const LibM00nnyGILScope gil;
+            const Ref answer(PyObject_CallFunction(self->on_point, "sdd", stage.c_str(), x, y));
+            tell_error(self->window);
+        };
+        if (self->on_file) window->on_file = [self](const std::string& path)
+        {
+            const LibM00nnyGILScope gil;
+            const Ref answer(PyObject_CallFunction(self->on_file, "s", path.c_str()));
+            tell_error(self->window);
+        };
         window->on_beat = []            // Ctrl-C, which Python only notes until someone asks
         {
             const LibM00nnyGILScope gil;
@@ -249,6 +267,8 @@ Window_traverse
 {
     Py_VISIT(self->on_change);
     Py_VISIT(self->on_pick);
+    Py_VISIT(self->on_point);
+    Py_VISIT(self->on_file);
     return 0;
 }
 
@@ -258,6 +278,8 @@ Window_clear
 {
     Py_CLEAR(self->on_change);
     Py_CLEAR(self->on_pick);
+    Py_CLEAR(self->on_point);
+    Py_CLEAR(self->on_file);
     return 0;
 }
 
@@ -313,6 +335,82 @@ PyObject* Window_save(WindowObject *self, PyObject *path) { return with(self, [&
 PyObject* Window_turning(WindowObject *self, PyObject *seconds) { return with(self, [&](Window& w) { w.turning(number_of(seconds).value_or(0.0)); }); }
 PyObject* Window_magnitude(WindowObject *self, PyObject *on) { return with(self, [&](Window& w) { w.magnitude(PyObject_IsTrue(on) == 1); }); }
 
+PyObject* Window_scale(WindowObject *self, PyObject *value) { return with(self, [&](Window& w) { w.scale(number_of(value).value_or(0.0)); }); }
+PyObject* Window_ask_file(WindowObject *self, PyObject *title) { return with(self, [&](Window& w) { w.ask_file(text_of(title)); }); }
+
+PyObject*
+Window_legend
+(WindowObject *self, PyObject *args)
+{
+    const char *title, *low = "", *middle = "", *high = "";
+    if (!PyArg_ParseTuple(args, "s|sss", &title, &low, &middle, &high)) return NULL;
+    return with(self, [&](Window& w) { w.legend({title, low, middle, high}); });
+}
+
+PyObject*
+Window_glyph
+(WindowObject *self, PyObject *args)
+{
+    const char* name;
+    int choice;
+    PyObject* list;
+    if (!PyArg_ParseTuple(args, "siO", &name, &choice, &list)) return NULL;
+    return with(self, [&](Window& w)
+    {
+        const Ref items(checked(PySequence_Tuple(list)));
+        std::vector<Stroke> strokes;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++)
+        {
+            PyObject *points, *color;
+            Stroke stroke;
+            int fill;
+            if (!PyArg_ParseTuple(PyTuple_GET_ITEM(items.object, i), "OfpO", &points, &stroke.width, &fill, &color)) throw PythonError();
+            const Array array(points, 2);
+            if (array.wide || array.parts != 1 || array.view.shape[1] != 2) throw std::invalid_argument("the points of a stroke are rows of 2 32-bit numbers");
+            const auto* first = static_cast<const float*>(array.view.buf);
+            stroke.points.assign(first, first + 2 * array.view.shape[0]);
+            stroke.fill = fill != 0;
+            Color rgb;
+            if (color != Py_None)
+            {
+                if (!PyArg_ParseTuple(color, "fff", &rgb[0], &rgb[1], &rgb[2])) throw PythonError();
+                stroke.color = rgb;
+            }
+            strokes.push_back(std::move(stroke));
+        }
+        w.glyph(name, choice, std::move(strokes));
+    });
+}
+
+PyObject*
+Window_span
+(WindowObject *self, PyObject *args)
+{
+    Span span;
+    int ruler = 0;
+    if (!PyArg_ParseTuple(args, "dddd|p", &span.x0, &span.x1, &span.y0, &span.y1, &ruler)) return NULL;
+    span.ruler = ruler != 0;
+    return with(self, [&](Window& w)
+    {
+        if (!(span.x1 > span.x0) || !(span.y1 > span.y0)) throw std::invalid_argument("a span goes from low to high");
+        w.span(span);
+    });
+}
+
+PyObject*
+Window_segments
+(WindowObject *self, PyObject *values)
+{
+    return with(self, [&](Window& w)
+    {
+        const Array array(values, 2);
+        if (array.wide || array.parts != 1 || array.view.shape[1] != 5) throw std::invalid_argument("segments are rows of 5 32-bit numbers");
+        std::vector<Segment> all(static_cast<std::size_t>(array.view.shape[0]));
+        if (!all.empty()) std::memcpy(all.data(), array.view.buf, all.size() * sizeof(Segment));
+        w.segments(std::move(all));
+    });
+}
+
 PyObject*
 Window_show_only
 (WindowObject *self, PyObject *names)
@@ -338,7 +436,8 @@ Window_set
     return with(self, [&](Window& window)
     {
         const Control::Kind which = std::strcmp(kind, "switch") == 0 ? Control::SWITCH : std::strcmp(kind, "choice") == 0 ? Control::CHOICE
-            : std::strcmp(kind, "integer") == 0 ? Control::INTEGER : std::strcmp(kind, "real") == 0 ? Control::REAL : Control::TEXT;
+            : std::strcmp(kind, "integer") == 0 ? Control::INTEGER : std::strcmp(kind, "real") == 0 ? Control::REAL
+            : std::strcmp(kind, "lines") == 0 ? Control::LINES : std::strcmp(kind, "button") == 0 ? Control::BUTTON : Control::TEXT;
         window.set(name, value_of(value, which), tell != 0);
     });
 }
