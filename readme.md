@@ -5,8 +5,8 @@
 ## 설치
 
 ```sh
-uv add "m00nny-utils @ git+https://github.com/moonjunyyy/m00nny_utils"            # 기본: numpy 만 따라온다
-uv add "m00nny-utils[ml] @ git+https://github.com/moonjunyyy/m00nny_utils"        # torch 와 데이터셋까지
+uv add "m00nny-utils @ git+https://github.com/moonjunyyy/m00nny_utils@v1.1.0"            # 기본: numpy 만 따라온다
+uv add "m00nny-utils[ml] @ git+https://github.com/moonjunyyy/m00nny_utils@v1.1.0"        # torch 와 데이터셋까지
 ```
 
 저장소에서 바로 쓰려면 `uv sync`(torch 까지는 `uv sync --extra ml`, AMD 는 `rocm`, CPU 만은 `cpu`). Python 3.12 이상.
@@ -70,6 +70,6 @@ program.run()
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), wavefield(파동). 둘은 이 저장소의 `master` 를 받는다. 여기에 새 기능이 필요한 변경은 **여기부터** `master` 에 병합하고, 그쪽에서 `uv lock --upgrade-package m00nny-utils && uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), wavefield(파동). 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.1.0` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).
