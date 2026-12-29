@@ -5,8 +5,8 @@
 ## 설치
 
 ```sh
-uv add "m00nny-utils @ git+https://github.com/moonjunyyy/m00nny_utils@v1.1.0"            # 기본: numpy 만 따라온다
-uv add "m00nny-utils[ml] @ git+https://github.com/moonjunyyy/m00nny_utils@v1.1.0"        # torch 와 데이터셋까지
+uv add "m00nny-utils @ git+https://github.com/moonjunyyy/m00nny_utils@v1.2.0"            # 기본: numpy 만 따라온다
+uv add "m00nny-utils[ml] @ git+https://github.com/moonjunyyy/m00nny_utils@v1.2.0"        # torch 와 데이터셋까지
 ```
 
 저장소에서 바로 쓰려면 `uv sync`(torch 까지는 `uv sync --extra ml`, AMD 는 `rocm`, CPU 만은 `cpu`). Python 3.12 이상.
@@ -23,6 +23,7 @@ C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러
 
 | | 하는 일 |
 | --- | --- |
+| `simulator` | 장면을 계산해 보여 주는 프로그램의 공통 틀(아래) |
 | `util.params` | dataclass 한 벌로 명령줄 인자와 창의 조절판을 함께 만든다 |
 | `gui.window`, `gui.picture` | GTK 4 / OpenGL 창(장, 곡선, 조절판), 창 없이 그림 그리기 |
 | `waves.outgoing` | 많은 중심에서 나가는 원통파의 합 (scipy 가 있어야 한다) |
@@ -59,17 +60,60 @@ program.run()
 
 같은 `Settings` 를 `add_arguments(parser, Settings)` 에 주면 명령줄 인자가 된다.
 
+## 시뮬레이터
+
+창의 배치와 쓰는 방식이 정해져 있고, 프로그램은 **무엇을 계산하는지**만 말한다. 장면은 글 한 벌이고, 그림 위에 그린 것 · 끌어다 놓은 파일 · 예 · 슬라이더가 모두 그 글의 줄이 된다.
+
+```python
+import dataclasses
+import sys
+import numpy as np
+from m00nny_utils.simulator import program
+from m00nny_utils.simulator.program import Example, Simulator, View
+from m00nny_utils.util.params import param
+
+EXAMPLES = {"one": Example("하나", "wall circle at 50% 50% size 0.2\nwaves 4\n"), "own": Example("내 것", "")}
+VIEWS = {"height": View("높이", "물 높이", "낮음", "", "높음")}
+
+@dataclasses.dataclass
+class Settings:
+    example: str = program.begin_with(EXAMPLES)
+    show: str = program.look_at(VIEWS)
+    waves: float = param(4.0, low=1.0, high=9.0, label="물결")
+    tool: str = program.draw_with(Simulator.TOOLS)
+    scene: str = program.scene()
+
+class Ripple(Simulator):
+    NAME, TITLE, FIRST = "ripple", "물결", "one"
+    EXAMPLES, VIEWS, Settings = EXAMPLES, VIEWS, Settings
+
+    def play(self, settings, scene, before):            # 새로 볼 것이 생길 때마다 (상태, 지난 시간) 을 낸다
+        yield (scene, settings.waves), 0.0
+
+    def picture(self, state, settings, fine):           # [위로][오른쪽으로]
+        scene, waves = state
+        x = (np.arange(300) + 0.5) / 300
+        return sum(np.sin(2 * np.pi * waves * np.hypot(x - a, x[:, None] - b)) for a, b in map(scene.middle, scene.items))
+
+sys.exit(Ripple().main())                               # 창, 또는 --picture / --table 로 파일
+```
+
+- 장면의 말을 늘리려면 `simulator.scene.Scene` 을 이어 만든다(`SHAPED`, `WORDS`, `FORMULAS`, `lead`, `other`). 놓인 것은 자리마다의 몫(`share`)이나 윤곽(`outline`)으로 얻는다.
+- 곡선이 그림과 함께 나오면 `curves`, 따로 오래 걸리면 `trace` 를 쓴다. 흐르는 알갱이는 `flow`, 곡선을 눌렀을 때는 `picked`.
+- `simulator.trial` 의 `use(프로그램, 설정, 사용자)` 는 보이지 않는 화면에서 창을 써 본다.
+
 ## 환경 변수
 
 | | |
 | --- | --- |
 | `M00NNY_DEVICE` | `waves` 와 `blocks` 를 돌릴 곳: `cpu`, `opencl`, `cuda` |
+| `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
 | `LIBM00NNY_SKIP_NATIVE=1` | torch 가 있어도 CUDA 라이브러리를 빌드하지 않는다(macOS, AMD, CPU) |
 | `LIBM00NNY_FORCE_REBUILD=1` | C++ 부분을 다시 빌드한다 |
 | `LIBM00NNY_LOG_LEVEL`, `LIBM00NNY_LOG_PATH` | 로그의 수준과 파일 |
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), wavefield(파동). 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.1.0` 을 올린 뒤 `uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.2.0` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).

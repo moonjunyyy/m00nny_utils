@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "m00nny-utils"
-version = "1.1.0"
+version = "1.2.0"
 description = "Personal utilities: system, util, media files, gui and blocks (C++); with [ml] datasets, torch (runtime, layers, continual learning, parallel) and the native (C++/CUDA) library."
 readme = "readme.md"
 requires-python = ">=3.12"
@@ -42,6 +42,7 @@ include-package-data = false
                   "gui/CMakeLists.txt", "gui/csrc/*.h", "gui/csrc/*.cpp",
                   "device/*.cmake", "device/*.h", "device/*.cpp",
                   "waves/CMakeLists.txt", "waves/csrc/*.h", "waves/csrc/*.cpp",
+                  "simulator/CMakeLists.txt", "simulator/csrc/*.h", "simulator/csrc/*.cpp",
                   "blocks/CMakeLists.txt", "blocks/csrc/*.h", "blocks/csrc/*.cpp",
                   "csrc/**/*.h", "csrc/**/*.hpp", "csrc/**/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu"]
 

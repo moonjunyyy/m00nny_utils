@@ -3,6 +3,12 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.2.0
+
+- `simulator`: 장면을 계산해 보여 주는 프로그램의 공통 틀. 창의 배치, 장면 글(모양 · 그림 · SVG · STL · OBJ · 투사도), 예, 보기, 그리는 도구, 곡선, 명령줄. flowfield 와 wavefield 가 이것의 구현이다. `simulator.trial` 은 보이지 않는 화면에 창을 띄워 시험한다.
+- `util.words`: 한국어와 영어(`say`), `M00NNY_LANG`.
+- `device/extension.cmake`: 카드를 쓰지 않는 확장은 `m00nny_extension(이름 PLAIN)`, `csrc/lanes.cpp` 는 없어도 된다.
+
 ## 1.1.0
 
 - `util.params`: `param` 에 `names`, `lines`, `button`, `log`, `glyph`, `tiles`, `more`.
