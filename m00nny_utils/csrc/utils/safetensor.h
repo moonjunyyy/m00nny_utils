@@ -18,6 +18,8 @@
 #include <numeric>        // For std::accumulate
 #include <memory>         // For std::shared_ptr
 #include <optional>       // For std::optional (a dtype that may be left as stored)
+#include <filesystem>     // For std::filesystem::rename (a file written whole before it is named)
+#include <utility>        // For std::pair
 
 namespace safetensor
 {
@@ -536,6 +538,86 @@ namespace safetensor
             return futures;
         }
     }; // class Safetensor
+
+    // The format's entry for a torch dtype: the inverse of get_safetensor_dtype_map. A dtype the map has no
+    // name for is refused.
+    inline const DTypeInfo& dtype_info_of(torch::ScalarType type) {
+        for (const auto& [name, info] : get_safetensor_dtype_map()) {
+            if (info.torch_type == type) return info;
+        }
+        throw std::invalid_argument(std::string("dtype ") + c10::toString(type) + " has no safetensors name here");
+    }
+
+    /*
+    Writes tensors as one .safetensors file, the way Safetensor reads one: the header's length (8 bytes, little
+    endian), the header (JSON, its keys sorted: each tensor's dtype, shape and data_offsets, and "__metadata__"
+    when metadata is given), padded with spaces so that the data section starts at a multiple of 8, then the
+    tensors' bytes, row-major, in the order given. A tensor on another device, or not contiguous, is copied to
+    contiguous host memory first. The file is written beside the path (path + ".part") and renamed onto it once
+    it is whole, so the path never names part of a file.
+    */
+    inline void save(const std::string& path,
+                     const std::vector<std::pair<std::string, torch::Tensor>>& tensors,
+                     const std::vector<std::pair<std::string, std::string>>& metadata = {}) {
+        json::JsonObject header;
+        std::vector<torch::Tensor> data;
+        data.reserve(tensors.size());
+        int64_t offset = 0;
+        for (const auto& [name, tensor] : tensors) {
+            if (name == "__metadata__") {
+                throw std::invalid_argument("\"__metadata__\" is the file's own entry, not a tensor's name");
+            }
+            if (header.count(name)) {
+                throw std::invalid_argument("tensor name '" + name + "' given twice");
+            }
+            const DTypeInfo& info = dtype_info_of(tensor.scalar_type());
+            torch::Tensor host = tensor.device().is_cpu() ? tensor.contiguous()
+                                                          : tensor.to(torch::kCPU).contiguous();
+            json::JsonArray shape;
+            for (const int64_t size : host.sizes()) shape.emplace_back(static_cast<long long>(size));
+            const int64_t nbytes = static_cast<int64_t>(host.nbytes());
+            json::JsonObject entry;
+            entry["dtype"] = json::JsonData(info.safetensor_name);
+            entry["shape"] = json::JsonData(std::move(shape));
+            entry["data_offsets"] = json::JsonData(json::JsonArray{json::JsonData(static_cast<long long>(offset)),
+                                                                   json::JsonData(static_cast<long long>(offset + nbytes))});
+            header[name] = json::JsonData(std::move(entry));
+            offset += nbytes;
+            data.push_back(std::move(host));
+        }
+        if (!metadata.empty()) {
+            json::JsonObject strings;
+            for (const auto& [key, value] : metadata) strings[key] = json::JsonData(value);
+            header["__metadata__"] = json::JsonData(std::move(strings));
+        }
+        std::string text = json::JsonData(std::move(header)).toString();
+        text.append((8 - text.size() % 8) % 8, ' ');
+
+        const std::string part = path + ".part";
+        try {
+            std::ofstream file(part, std::ios::out | std::ios::binary | std::ios::trunc);
+            if (!file.is_open()) {
+                throw std::runtime_error("Failed to open file for writing: " + part);
+            }
+            const int64_t length = convert_endianness(static_cast<int64_t>(text.size()));
+            file.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            file.write(text.data(), static_cast<std::streamsize>(text.size()));
+            for (const torch::Tensor& tensor : data) {
+                if (tensor.nbytes() == 0) continue;
+                file.write(reinterpret_cast<const char*>(tensor.data_ptr()), static_cast<std::streamsize>(tensor.nbytes()));
+            }
+            file.flush();
+            if (!file) {
+                throw std::runtime_error("Failed to write file: " + part);
+            }
+            file.close();
+            std::filesystem::rename(part, path);
+        } catch (...) {
+            std::error_code ignored;
+            std::filesystem::remove(part, ignored);
+            throw;
+        }
+    }
     // Regarding the original `SlicedSafetensor` struct:
     //
     // template<int _Dim>

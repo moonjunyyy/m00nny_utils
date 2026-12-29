@@ -3,20 +3,16 @@ import gzip
 import json
 import zlib
 import struct
-import torch
-import ffmpeg
 import numpy as np
 from typing import Dict, Hashable, Iterable, Optional, Union
-from ..system.task_pool import Task
 from .mediafile import (
     _Media,
     _MediaFile,
     _MediaFileManager,
+    _torch,
     PathLike,
     MediaFileReturnType,
     MediaFileDataType,
-    MediaStreamRef,
-    MediaDecodeRequest,
 )
 
 # Containers: files that hold arrays, each read here from its own format into {key: ndarray}.
@@ -124,7 +120,7 @@ def read_safetensors(data: bytes) -> Dict[Hashable, np.ndarray]:
 
 
 def read_torch(data: bytes) -> Dict[Hashable, np.ndarray]:
-    # torch reads its own format; weights_only: tensors and plain containers, nothing else is unpickled.
+    torch = _torch()   # torch reads its own format; weights_only: tensors and plain containers, nothing else is unpickled.
     obj = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if torch.is_tensor(obj):
         obj = (obj,)
@@ -177,9 +173,6 @@ def read_arrays(
     raise ValueError(f"{path}: not a container format read here (idx, MAT-file v5, safetensors, torch)")
 
 
-_PIX_FMT = {1: "gray", 3: "rgb24"}   # channels of a stored frame -> what ffmpeg calls it
-
-
 class _ArrayFile(_MediaFile):
     _kind = "video"
 
@@ -188,11 +181,8 @@ class _ArrayFile(_MediaFile):
         self.key = key
         self.layout = layout
         self.records = records
-        # Reading the container is the probe.
-        self._metadata = Task(target=self._initialize_streams, daemon=True)
-        self._metadata.start()
 
-    def _initialize_streams(self):
+    def _open(self):
         arrays = read_arrays(self.filename, None if self.key is None else (self.key,), self.records)
         if not arrays:
             raise KeyError(f"{self.filename} has no array {self.key!r}")
@@ -208,64 +198,23 @@ class _ArrayFile(_MediaFile):
         if frames.ndim == 4 and frames.shape[3] == 1:
             frames = frames[..., 0]
         self.frames = frames   # (N, H, W) or (N, H, W, C)
-        self.streams = [{"codec_type": "video"}]
         self.widths = [frames.shape[2]]
         self.heights = [frames.shape[1]]
+        self.streams = [{"width": frames.shape[2], "height": frames.shape[1]}]
 
-    def decode(
-        self,
-        request: "MediaDecodeRequest",
-    ) -> Union[bytes, "np.ndarray", "torch.Tensor"]:
-        self._ready()
+    def decode(self, request):
         index = request.time_slice
         if not isinstance(index, int):
             raise ValueError("Array time_slice must be the index of an image")
+        self._stream(request)
         frame = self.frames[index]
-        channels = 1 if frame.ndim == 2 else frame.shape[2]
-        augments = request.aug_policy
-        meta_data = {
-            "width": self.widths[0],
-            "height": self.heights[0],
-        }
-        if augments:
-            # The same filter graph as for a file, fed with the frame through a pipe.
-            ffmpeg_stream = ffmpeg.input(
-                "pipe:",
-                format="rawvideo",
-                pix_fmt=_PIX_FMT[channels],
-                s=f"{meta_data['width']}x{meta_data['height']}",
-            )
-            ffmpeg_stream, meta_data = augments.apply(
-                ffmpeg_stream,
-                meta=meta_data
-            )
-            output = self._run(ffmpeg_stream.output(
-                "pipe:",
-                format="rawvideo",
-                pix_fmt="rgb24",
-            ), input=frame.tobytes())
-        else:
-            # Nothing to filter: the frame as it is, in three channels as a decoded file is.
-            if channels != 3:
-                frame = np.repeat(frame.reshape(frame.shape[0], frame.shape[1], 1), 3, axis=2)
-            output = frame.tobytes()
-        if request.return_type == MediaFileReturnType.NumPy:
-            output = self.bytes_to_ndarray(
-                byte_data=output,
-                shape=(meta_data["height"], meta_data["width"], 3),
-                data_type=request.data_type,
-                original_dtype=MediaFileDataType.UInt8,
-                normalize=request.normalize,
-            )
-        elif request.return_type == MediaFileReturnType.PyTorch:
-            output = self.bytes_to_torch(
-                byte_data=output,
-                shape=(meta_data["height"], meta_data["width"], 3),
-                data_type=request.data_type,
-                original_dtype=MediaFileDataType.UInt8,
-                normalize=request.normalize,
-            )
-        return output
+        height, width = frame.shape[:2]
+        # The same filters as for a file; none: the frame as it is, in three channels as a decoded file is.
+        graph, _ = self._augmented(request, {"width": width, "height": height})
+        code, mean, std = self._numbers(request, "B")
+        data, shape = self._native.filter_picture(np.ascontiguousarray(frame), width, height, 1 if frame.ndim == 2 else frame.shape[2],
+                                                  graph, code, mean, std)
+        return self._given(request, data, shape, code)
 
 
 class _ArrayFileManager(_MediaFileManager):
@@ -283,7 +232,7 @@ class ArrayImage(_Media):
         key: Optional[Hashable] = None,
         layout: Optional[str] = None,
         records=None,
-        return_type: MediaFileReturnType = MediaFileReturnType.PyTorch,
+        return_type: MediaFileReturnType = MediaFileReturnType.NumPy,
         data_type: MediaFileDataType = MediaFileDataType.Float32,
         normalize=None,
     ):

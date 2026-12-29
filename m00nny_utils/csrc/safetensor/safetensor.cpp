@@ -222,6 +222,86 @@ Safetensor_read
     LIBM00NNY_PY_CATCH(NULL)
 }
 
+namespace {
+
+// The (str, value) pairs of a mapping, in its order; NULL with a Python exception set when it is not one, or a
+// key is not a str. The list returned holds the pairs.
+PyObject*
+str_items
+(PyObject *mapping, const char *what)
+{
+    PyObject *items = PyMapping_Items(mapping);
+    if (items == NULL) {
+        PyErr_Format(PyExc_TypeError, "%s must be a mapping of str to its values", what);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
+        PyObject *key = PyTuple_GET_ITEM(PyList_GET_ITEM(items, i), 0);
+        if (!PyUnicode_Check(key)) {
+            PyErr_Format(PyExc_TypeError, "the keys of %s are str", what);
+            Py_DECREF(items);
+            return NULL;
+        }
+    }
+    return items;
+}
+
+} // namespace
+
+PyObject*
+Safetensor_save
+(PyObject *module, PyObject *args, PyObject *kwds)
+{
+    LIBM00NNY_DEBUG_MESSAGE("  C++: Safetensor_save\n")
+    const char *kwlist[] = {"path", "tensors", "metadata", NULL};
+    PyObject *py_path = nullptr, *py_tensors = nullptr, *py_metadata = nullptr;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O&O|O", (char**)kwlist,
+                                     PyUnicode_FSConverter, &py_path, &py_tensors, &py_metadata)) return NULL;
+    const std::string path(PyBytes_AS_STRING(py_path));
+    Py_DECREF(py_path);
+
+    std::vector<std::pair<std::string, torch::Tensor>> tensors;
+    std::vector<std::pair<std::string, std::string>> metadata;
+    PyObject *items = str_items(py_tensors, "tensors");
+    if (items == NULL) return NULL;
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
+        PyObject *pair = PyList_GET_ITEM(items, i);
+        PyObject *value = PyTuple_GET_ITEM(pair, 1);
+        if (!THPVariable_Check(value)) {
+            PyErr_SetString(PyExc_TypeError, "the values of tensors are torch.Tensor");
+            Py_DECREF(items);
+            return NULL;
+        }
+        tensors.emplace_back(PyUnicode_AsUTF8(PyTuple_GET_ITEM(pair, 0)), THPVariable_Unpack(value));
+    }
+    Py_DECREF(items);
+    if (m00nny::pyarg::given(py_metadata)) {
+        items = str_items(py_metadata, "metadata");
+        if (items == NULL) return NULL;
+        for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
+            PyObject *pair = PyList_GET_ITEM(items, i);
+            PyObject *value = PyTuple_GET_ITEM(pair, 1);
+            if (!PyUnicode_Check(value)) {
+                PyErr_SetString(PyExc_TypeError, "the values of metadata are str");
+                Py_DECREF(items);
+                return NULL;
+            }
+            metadata.emplace_back(PyUnicode_AsUTF8(PyTuple_GET_ITEM(pair, 0)), PyUnicode_AsUTF8(value));
+        }
+        Py_DECREF(items);
+    }
+    LIBM00NNY_PY_TRY
+    {
+        {
+            // Copying to the host and writing the file touch no Python object: the other Python threads run meanwhile.
+            LibM00nnyNoGILScope without_gil;
+            safetensor::save(path, tensors, metadata);
+        }
+        Py_RETURN_NONE;
+    }
+    LIBM00NNY_PY_CATCH(NULL)
+}
+
 PyMODINIT_FUNC
 PyInit_safetensor
 (void)

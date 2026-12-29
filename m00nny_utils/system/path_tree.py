@@ -95,7 +95,7 @@ class PathNode:
 
     @property
     def path(self) -> str: return os.path.join(self.parent.path,
-                                               self.name) if self.parent else self.name
+                                               self.name) if self.parent is not None else self.name
 
     @property
     def abs_path(self) -> str: return self.path
@@ -193,14 +193,14 @@ class PathNode:
                     _th.join()
             try:
                 os.rmdir(path=self.path)
-                if self.parent:
+                if self.parent is not None:
                     self.parent.remove(node=self)
             except Exception as e:
                 pass
         elif self.type == PathNode.Type.FILE or self.type == PathNode.Type.LINK:
             try:
                 os.remove(path=self.path)
-                if self.parent:
+                if self.parent is not None:
                     self.parent.remove(node=self)
             except Exception as e:
                 pass
@@ -213,7 +213,7 @@ class PathNode:
             for _child in self.children:
                 if _child.type == PathNode.Type.DIRECTORY:
                     _th_list.append(Task(target=_child.find,
-                                    args=(pattern,), daemon=True))
+                                    args=(name,), daemon=True))
         for _th in _th_list:
             _th.start()
         for _th in _th_list:
@@ -233,10 +233,15 @@ class PathNode:
             _th_list = []
             for _item in _lsdir:
                 _node = PathNode.__new__(PathNode)
-                _th = Task(target=_node.__init__,
-                           args=(_item, self), daemon=True)
-                _th_list.append(_th)
                 self.children.append(_node)
+                if os.path.isdir(os.path.join(self.path, _item)):
+                    _th_list.append(Task(target=_node.__init__, args=(_item, self), daemon=True))
+                    continue
+                # a file is done sooner than a task for it is made
+                try:
+                    _node.__init__(_item, self)
+                except Exception as e:
+                    print(e, flush=True)
             for _th in _th_list:
                 _th.start()
             for _th in _th_list:
@@ -275,7 +280,7 @@ class PathTree(PathNode):
         self.head = self
         self.parent = None
         self.size = 0
-        self.children_lock = Lock()
+        self.children_lock = RLock()
         self.children = []
         self.parse()
 

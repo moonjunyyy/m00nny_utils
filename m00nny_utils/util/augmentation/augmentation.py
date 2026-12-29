@@ -1,6 +1,6 @@
 # Meta Class for Augmentation
 class Augmentation:
-    """Base class: ffmpeg filter graph builder.
+    """Base class: ffmpeg filter graph builder (stream.py).
 
     An operation takes the stream being built and the metadata of what is
     being decoded and returns both: apply(stream, meta) -> (stream, meta).

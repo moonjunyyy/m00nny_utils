@@ -1,6 +1,6 @@
 import numpy as np
-import ffmpeg
 from .augmentation import Augmentation
+from .stream import filter
 
 
 class AddWhiteNoise(Augmentation):
@@ -17,12 +17,12 @@ class AddWhiteNoise(Augmentation):
             noise_level = self.rng.uniform(0, self.max_noise)
             # anoisesrc is a source of its own, mixed into the sound;
             # normalize=0: the sound keeps its level
-            noise = ffmpeg.input(
-                f"anoisesrc=d={meta['duration']}:r={meta['sample_rate']}"
-                f":a={noise_level}:seed={int(self.rng.integers(0, 1 << 31))}",
-                format="lavfi",
-            )
-            return ffmpeg.filter(
+            noise = filter(
+                [], "anoisesrc",
+                d=meta["duration"], r=meta["sample_rate"], a=noise_level,
+                seed=int(self.rng.integers(0, 1 << 31)),
+            ).filter("aformat", channel_layouts=f"{meta['nb_channels']}c")   # else the sound may become mono as it is
+            return filter(
                 [stream, noise],
                 "amix",
                 inputs=2,

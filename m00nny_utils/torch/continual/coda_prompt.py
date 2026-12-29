@@ -28,11 +28,14 @@ def _ortho_penalty(t: torch.Tensor) -> torch.Tensor:
 
 
 class _LayerCodaPrompt(_LayerPromptTuning):
+    # the query is set for each prompted pass by the handler and read by every call of the pass
+    _consume_query = False
+
     def __init__(
         self,
         module: nn.Module,
-        embed_dim: int = 768,
-        num_heads: int = 12,
+        embed_dim: int = None,
+        num_heads: int = None,
         embedding_key: str = 'cls',
         pool_size: int = 100,
         prompt_length: int = 8,
@@ -65,18 +68,13 @@ class _LayerCodaPrompt(_LayerPromptTuning):
         # block is frozen by requires_grad, so no optimizer touches it again
         # (weight decay included).
         del self.prompt_pool, self.prompt_key
-        _m, _l, _d = self.per_task, prompt_length, embed_dim
+        _m, _l, _d = self.per_task, prompt_length, self.embed_dim
         self.coda_p = nn.ParameterList(
             [nn.Parameter(torch.zeros(_m, _l, _d)) for _ in range(num_tasks)])
         self.coda_k = nn.ParameterList(
             [nn.Parameter(torch.zeros(_m, _d)) for _ in range(num_tasks)])
         self.coda_a = nn.ParameterList(
             [nn.Parameter(torch.zeros(_m, _d)) for _ in range(num_tasks)])
-
-        self._out_proj = getattr(self.attn_module, 'out_proj', None)
-        if self._out_proj is None:
-            self._out_proj = self.attn_module.proj
-        self._tuple_out = isinstance(self.attn_module, nn.MultiheadAttention)
 
         self._initialized = -1
         self.set_task(0)
@@ -129,28 +127,6 @@ class _LayerCodaPrompt(_LayerPromptTuning):
                 + _ortho_penalty(P.flatten(1))
             )
         return prompt.to(_input.dtype)
-
-    def _prompt_forward(self, _input, *args, **kwargs):
-        B, N, C = _input.shape
-        q, k, v = self._get_qkv(_input)
-        if hasattr(self.attn_module, 'q_norm'):
-            q = self.attn_module.q_norm(q)
-            k = self.attn_module.k_norm(k)
-        if self.query_embed is not None:
-            prompt = self._prompt_selection(_input)
-            _half = self.prompt_length // 2
-            pk = prompt[:, :_half].reshape(
-                B, _half, self.num_heads, -1).permute(0, 2, 1, 3)
-            pv = prompt[:, _half:].reshape(
-                B, _half, self.num_heads, -1).permute(0, 2, 1, 3)
-            k = torch.cat((pk, k), dim=2)
-            v = torch.cat((pv, v), dim=2)
-        x = F.scaled_dot_product_attention(q, k, v, is_causal=False)
-        x = x.transpose(1, 2).reshape(B, N, C)
-        x = self._out_proj(x)
-        if hasattr(self.attn_module, 'proj_drop'):
-            x = self.attn_module.proj_drop(x)
-        return (x, None) if self._tuple_out else x
 
 
 class CodaPromptHandler(_CLHandler):

@@ -1,15 +1,15 @@
+"""Media files: pictures, video, sound and arrays that decode themselves, with an augmentation put on while they do. The
+decoding is C++ on the FFmpeg libraries (media/csrc); here is what is asked for and how it is given."""
 import os
 import numpy as np
-import torch
 from enum import Enum
 from ..system.task_pool import Lock
 from dataclasses import dataclass
 from typing import Optional, Union, Tuple, Iterable
-from .augmentation import Augmentation
-import ffmpeg
+from ..media.native import native
+from .augmentation import Augmentation, Stream
 
 PathLike = Union[str, bytes, os.PathLike]
-FFmpegStream = Iterable[ffmpeg.nodes.FilterableStream]
 
 
 class MediaFileReturnType(Enum):
@@ -43,122 +43,109 @@ class MediaDecodeRequest:
     normalize: Optional[Tuple[float, float]] = None
     aug_policy: Optional[Augmentation] = None
 
-_np_dtype_map = {
-    MediaFileDataType.UInt8: np.uint8,
-    MediaFileDataType.Int8: np.int8,
-    MediaFileDataType.Int16: np.int16,
-    MediaFileDataType.Int32: np.int32,
-    MediaFileDataType.Float16: np.float16,
-    MediaFileDataType.Float32: np.float32,
-    MediaFileDataType.Float64: np.float64,
+
+# The numbers as C++ writes them (codes of the struct module). It has no float16: that is rounded once, from float64.
+_CODES = {
+    MediaFileDataType.UInt8: "B",
+    MediaFileDataType.Int8: "b",
+    MediaFileDataType.Int16: "h",
+    MediaFileDataType.Int32: "i",
+    MediaFileDataType.Float16: "d",
+    MediaFileDataType.Float32: "f",
+    MediaFileDataType.Float64: "d",
 }
-_torch_dtype_map = {
-    MediaFileDataType.UInt8: torch.uint8,
-    MediaFileDataType.Int8: torch.int8,
-    MediaFileDataType.Int16: torch.int16,
-    MediaFileDataType.Int32: torch.int32,
-    MediaFileDataType.Float16: torch.float16,
-    MediaFileDataType.Float32: torch.float32,
-    MediaFileDataType.Float64: torch.float64,
-}
+
+
+def _torch():
+    """torch, for what is asked for as a tensor: the media themselves need NumPy and ffmpeg alone."""
+    try:
+        import torch
+    except ModuleNotFoundError as e:
+        raise ImportError("m00nny_utils: tensors and torch files need torch, which is not installed: install "
+                          "m00nny-utils[ml]") from e
+    return torch
+
 
 class _MediaFile:
+    """A file and what it says of its streams, read when it is first asked for: a dataset may hold a million of these."""
     # What a stream of this file is called in a MediaStreamRef ("video", "audio"); set by the subclass.
     _kind = None
+    # A still picture: its size may be known from the picture alone, so it is decoded when the file is opened.
+    _still = False
+    _native = native
 
-    def __init__(
-        self,
-        filename: PathLike,
-    ):
-        """
-        Represents a media file (audio or video) to load and process it.
-        Args:
-            filename (PathLike):
-                Path to the media file.
-
-            return_type (MediaFileReturnType):
-                Desired return type for the media data.
-                Options are NumPy array, PyTorch tensor, or raw bytes.
-                Default is PyTorch tensor.
-
-            data_type (MediaFileDataType):
-                Desired data type for the media data.
-                Options are int8, int16, int32, float16, float32, float64.
-                Default is float32.
-
-            normalize (Optional[Tuple[float, float]]):
-                Normalization parameters (mean, std)
-                to apply if return_type is PyTorch tensor.
-                Default is None.
-        """
+    def __init__(self, filename: PathLike):
         self.filename = filename
-        # The subclass starts a thread that probes the streams and keeps it here until it has been joined.
-        self._metadata = None
 
-    def _ready(self) -> None:
-        """Wait for the stream probe started at construction. Decoding threads may arrive here together."""
-        metadata = self._metadata
-        if metadata is not None:
-            metadata.join()
-            self._metadata = None
+    def __getattr__(self, name):
+        # Asked for before the file was opened: what _describe sets (streams, widths, sample_rate ...).
+        if name.startswith("_") or "streams" in self.__dict__:
+            raise AttributeError(f"{type(self).__name__} has no {name}")
+        self._open()
+        return getattr(self, name)
 
-    def _run(self, output, input: Optional[bytes] = None) -> bytes:
-        """Run an ffmpeg output node and return what it wrote to its pipe; input: what to feed its input pipe.
-        -nostdin (when nothing is fed): ffmpeg otherwise reads the process's stdin for its interactive keys, i.e.
-        the terminal of the program that is decoding."""
-        if input is None:
-            output = output.global_args("-nostdin")
-        out, _ = output.run(capture_stdout=True, capture_stderr=True, input=input)
-        return out
+    def _open(self):
+        """The file, open for one decoding, in C++."""
+        _source, _streams = native.open(self.filename, self._kind, self._still)
+        if "streams" not in self.__dict__:
+            self._describe(_streams)
+            self.streams = _streams     # last: with it the rest is there, whichever thread looks
+        return _source
 
-    def decode(
-        self,
-        request: MediaDecodeRequest,
-    ) -> Union[bytes, "np.ndarray", "torch.Tensor"]:
-        raise NotImplementedError(
-            "MediaFile is an abstract base class. "
-            "Please use AudioFile or VideoFile subclasses."
-        )
+    def _describe(self, streams):
+        """Sets what the file is known by, a list over its streams for each."""
+
+    def _stream(self, request):
+        """The index of the stream asked for."""
+        _index = request.stream.index if request.stream else 0
+        if _index < 0 or _index >= len(self.streams):
+            raise IndexError(f"{self.filename}: {self._kind} stream index out of range")
+        return _index
+
+    def _part(self, request, duration):
+        """(start, length) in seconds of the time slice; a length below 0: to the end. duration below 0: not known."""
+        _slice = slice(None) if request.time_slice is None else request.time_slice
+        if not isinstance(_slice, slice):
+            raise ValueError(f"{self._kind} time_slice must be a slice object")
+        _start, _stop = _slice.start or 0, _slice.stop
+        if _start < 0 or (_stop is not None and _start >= _stop) or (duration >= 0 and max(_start, _stop or 0) > duration):
+            raise IndexError("Time slice out of range")
+        return _start, (-1 if _stop is None else _stop - _start)
+
+    def decode(self, request: MediaDecodeRequest) -> Union[bytes, "np.ndarray", "torch.Tensor"]:
+        raise NotImplementedError("_MediaFile is an abstract base class: use Image, Video, Audio or ArrayImage")
 
     def get_streams(self) -> Iterable[MediaStreamRef]:
-        self._ready()
         for idx, _ in enumerate(self.streams):
-            yield MediaStreamRef(kind=self.__class__._kind, index=idx)
+            yield MediaStreamRef(kind=self._kind, index=idx)
 
-    def bytes_to_ndarray(
-        self,
-        byte_data: bytes,
-        shape: Tuple[int, ...],
-        data_type: MediaFileDataType,
-        original_dtype: Optional[MediaFileDataType] = MediaFileDataType.UInt8,
-        normalize: Optional[Tuple[float, float]] = None,
-    ) -> np.ndarray:
-        np_dtype = _np_dtype_map[data_type]
-        original_dtype = _np_dtype_map[original_dtype]
-        array = np.frombuffer(byte_data, dtype=original_dtype)
-        array = array.reshape(shape)
-        if normalize is not None:
-            mean, std = normalize
-            array = (array.astype(np.float64) - mean) / std
-        return array.astype(np_dtype)
+    @staticmethod
+    def _augmented(request, meta):
+        """(the graph of filters, the metadata after it) of the augmentation asked for."""
+        if not request.aug_policy:
+            return "", meta
+        _stream, meta = request.aug_policy.apply(Stream(), meta)
+        return _stream.graph(), meta
 
-    def bytes_to_torch(
-        self,
-        byte_data: bytes,
-        shape: Tuple[int, ...],
-        data_type: MediaFileDataType,
-        original_dtype: Optional[MediaFileDataType] = MediaFileDataType.UInt8,
-        normalize: Optional[Tuple[float, float]] = None,
-    ) -> torch.Tensor:
-        torch_dtype = _torch_dtype_map[data_type]
-        original_dtype = _torch_dtype_map[original_dtype]
-        # bytearray: torch.frombuffer wants a writable buffer (bytes is not); the result is this tensor's own memory.
-        tensor = torch.frombuffer(bytearray(byte_data), dtype=original_dtype)
-        tensor = tensor.reshape(shape)
-        if normalize is not None:
-            mean, std = normalize
-            tensor = (tensor.to(torch.float64) - mean) / std
-        return tensor.to(torch_dtype)
+    @staticmethod
+    def _numbers(request, raw):
+        """(type, mean, std) for C++; raw: the type the decoder gives."""
+        if request.return_type == MediaFileReturnType.RawBytes:
+            return raw, (), ()
+        if request.normalize is None:
+            return _CODES[request.data_type], (), ()
+        _mean, _std = np.broadcast_arrays(*(np.ravel(_n).astype(np.float64) for _n in request.normalize))
+        return _CODES[request.data_type], _mean.tolist(), _std.tolist()
+
+    @staticmethod
+    def _given(request, data, shape, code):
+        """What C++ made, as what was asked for: an array over the same memory, or a tensor over it."""
+        if request.return_type == MediaFileReturnType.RawBytes:
+            return bytes(data)
+        _array = np.frombuffer(data, code).reshape(shape)
+        if request.data_type == MediaFileDataType.Float16:
+            _array = _array.astype(np.float16)
+        return _array if request.return_type == MediaFileReturnType.NumPy else _torch().from_numpy(_array)
 
 
 class _MediaFileManager:
@@ -200,11 +187,13 @@ class _Media:
     def __init__(
         self,
         filename: PathLike,
-        return_type: MediaFileReturnType = MediaFileReturnType.PyTorch,
+        return_type: MediaFileReturnType = MediaFileReturnType.NumPy,
         data_type: MediaFileDataType = MediaFileDataType.Float32,
         normalize: Optional[Tuple[float, float]] = None,
         file_args: tuple = (),
     ):
+        """return_type: a NumPy array, a PyTorch tensor (needs torch), or the decoder's own bytes; data_type: of its
+        numbers; normalize: (mean, std), a number each or one for each channel, giving (x - mean) / std."""
         self.filename = filename
         self._file_args = tuple(file_args)
         self._manager = self.__class__._manager_class()
