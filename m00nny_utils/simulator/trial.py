@@ -76,11 +76,16 @@ def use(simulator, settings, user, picture=None):
         try:
             user(_made, _until)
             if picture:
-                time.sleep(0.5)
                 if os.path.exists(picture):
                     os.remove(picture)
-                _made.save(picture)
-                _until(lambda: os.path.exists(picture) and os.path.getsize(picture) > 20000, "the picture of the window")
+                for _ in range(20):             # a busy machine may not have drawn it when it is asked
+                    time.sleep(0.5)
+                    _made.save(picture)
+                    time.sleep(0.5)
+                    if os.path.exists(picture) and os.path.getsize(picture) > 20000:
+                        break
+                else:
+                    raise TimeoutError(f"the picture of the window: {_made.trouble}")
         except BaseException as _error:
             _failed.append(_error)
         _made.quit()
