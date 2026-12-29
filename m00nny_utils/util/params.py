@@ -12,10 +12,17 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 
-def param(default, *, low=None, high=None, step=None, choices: Optional[Sequence] = None, label=None, help=""):
-    """A dataclass field that says how it may be set. Numbers: low, high, step. One of several: choices."""
+def param(default, *, low=None, high=None, step=None, choices: Optional[Sequence] = None, label=None, help="",
+          names: Optional[Sequence] = None, lines=False, button=False, log=False,
+          glyph=None, tiles=False, more=False):
+    """A dataclass field that says how it may be set. Numbers: low, high, step. One of several: choices.
+    names: what a panel calls the choices. lines: a text of several lines (names: of the button that takes it).
+    button: something to press, not to set; it is no argument of a command line.
+    log: a slider by factors. more: folded away. glyph(value): a small picture that follows the value, as strokes: points in
+    0 .. 1 (y upward), or (points, width, fill, (r, g, b)). tiles: the choices as buttons, with glyph(choice) on each."""
     return dataclasses.field(default=default, metadata=dict(
-        low=low, high=high, step=step, choices=choices, label=label, help=help))
+        low=low, high=high, step=step, choices=choices, label=label, help=help, names=names, lines=lines, button=button,
+        log=log, glyph=glyph, tiles=tiles, more=more))
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,13 @@ class ParamInfo:
     high: Any = None
     step: Any = None
     choices: Optional[Sequence] = None
+    names: Optional[Sequence] = None
+    lines: bool = False
+    button: bool = False
+    log: bool = False
+    glyph: Any = None
+    tiles: bool = False
+    more: bool = False
 
     def check(self, value):
         """The value as the type of the setting; ValueError when it lies outside what the setting allows."""
@@ -55,6 +69,8 @@ def add_arguments(parser, settings):
     """A flag for each setting: --name VALUE; --name / --no-name for a bool."""
     import argparse
     for _p in describe(settings):
+        if _p.button:
+            continue
         _flag = "--" + _p.name.replace("_", "-")
         _help = (_p.help or _p.label) + f" (default: {_p.default})"
         if _p.type is bool:
@@ -67,4 +83,4 @@ def add_arguments(parser, settings):
 
 def from_namespace(settings, namespace):
     """The dataclass filled from parsed arguments, each checked against its limits."""
-    return settings(**{_p.name: _p.check(getattr(namespace, _p.name)) for _p in describe(settings)})
+    return settings(**{_p.name: _p.check(getattr(namespace, _p.name)) for _p in describe(settings) if not _p.button})

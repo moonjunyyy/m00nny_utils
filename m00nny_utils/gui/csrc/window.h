@@ -1,6 +1,7 @@
 #ifndef LIBM00NNY_GUI_WINDOW_H
 #define LIBM00NNY_GUI_WINDOW_H
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -20,14 +21,42 @@ using Changes = std::vector<std::pair<std::string, Value>>;
 
 struct Control
 {
-    enum Kind { SWITCH, CHOICE, INTEGER, REAL, TEXT };
+    enum Kind { SWITCH, CHOICE, INTEGER, REAL, TEXT, LINES, BUTTON };    // LINES: a text of several; BUTTON: told as true
     std::string name, label, help;
     Kind kind = TEXT;
     Value value;
     std::optional<double> low, high;    // with both, a number is a slider; else a spin button
     double step = 0.0;                  // 0: 1 for an integer, 0.01 for a real
     std::vector<std::string> choices;
+    bool log = false;                   // a slider whose equal steps are equal factors; low is above 0
+    bool tiles = false;                 // a choice as buttons with glyphs, in place of a list
+    bool more = false;                  // folded away under the others
+    bool glyph = false;                 // a small picture beside it (Window::glyph)
 };
+
+/* A line, or a filled shape, of a small picture: x, y, x, y .. in 0 .. 1, y upward. */
+struct Stroke
+{
+    std::vector<float> points;
+    float width = 1.5f;                 // pixels
+    bool fill = false;
+    std::optional<Color> color;         // else that of the letters
+};
+
+/* What the colours of the field mean: a title over it, and words at the ends of the bar that carries the numbers. */
+struct Legend
+{
+    std::string title, low, middle, high;
+};
+
+/* Where the field lies, for a ruler along its edges and for what is drawn on it. */
+struct Span
+{
+    double x0 = 0, x1 = 1, y0 = 0, y1 = 1;
+    bool ruler = false;
+};
+
+using Segment = std::array<float, 5>;       // from x, y to x, y in the field's span, and how dark (0 .. 1)
 
 struct WindowOptions
 {
@@ -54,6 +83,9 @@ public:
     // called by the window's thread
     std::function<void(const Changes&)> on_change;      // what the user set, a moment's changes together
     std::function<void(double)> on_pick;                // the x under the pointer, on a click or a drag
+    // the button is pressed on the field ("begin"), moved ("move"), let go ("end"): where, in the field's span
+    std::function<void(const std::string&, double, double)> on_point;
+    std::function<void(const std::string&)> on_file;    // the path of a file dropped on the window, or chosen by ask_file
     std::function<bool()> on_beat;                      // five times a second; false ends `run`
 
     void run();                                         // until the window is closed or `quit`
@@ -61,6 +93,12 @@ public:
 
     void field(std::shared_ptr<const FieldImage> image);
     void magnitude(bool on);
+    void scale(double value);                           // that takes the end of the palette; 0: each field's own
+    void legend(Legend legend);
+    void span(Span span);
+    void segments(std::vector<Segment> segments);       // drawn over the field
+    void glyph(const std::string& name, int choice, std::vector<Stroke> strokes);   // of a control (-1), or of one of its choices
+    void ask_file(std::string title);
     void turning(double seconds);                       // of one turn of the field's phase; 0 holds it still
     void curves(std::vector<Curve> curves);
     void marker(std::optional<double> x);

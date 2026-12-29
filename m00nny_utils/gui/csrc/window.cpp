@@ -17,6 +17,7 @@ namespace m00nny::gui {
 
 namespace {
 
+constexpr int GLYPH = 34, TILES_IN_ROW = 4, MOST_IN_ROW = 6;
 constexpr int PLOT_HEIGHT = 220, PANEL_WIDTH = 330, MARGIN = 14, SETTLE = 60, BEAT = 200;   // pixels; milliseconds
 constexpr double TURN = 6.283185307179586;
 
@@ -56,13 +57,16 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     struct Entry
     {
         Control control;
-        GtkWidget *row = nullptr, *widget = nullptr;
+        GtkWidget *row = nullptr, *widget = nullptr, *lines = nullptr;
+        std::map<int, std::vector<Stroke>> glyphs;
+        std::map<int, GtkWidget*> pictures;     // where each is drawn
+        std::vector<GtkWidget*> tiles;
         State* state = nullptr;
     };
 
     Window* owner = nullptr;
     WindowOptions options;
-    GtkWidget *window = nullptr, *field_area = nullptr, *plot_area = nullptr, *plot_text = nullptr, *status_label = nullptr;
+    GtkWidget *window = nullptr, *field_area = nullptr, *field_text = nullptr, *plot_area = nullptr, *plot_text = nullptr, *status_label = nullptr;
     GMainLoop* loop = nullptr;
     std::map<std::string, Entry> entries;
 
@@ -70,6 +74,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     PlotView plot_view;
     Plot plot;
     bool plot_shown = false;
+
+    Legend legend;
+    Span span;
+    std::vector<Segment> segments;
 
     double turn = 0.0, phase = 0.0;
     gint64 last_frame = 0;
@@ -160,6 +168,88 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         }, this);
     }
 
+    // ── glyphs ──
+
+    GtkWidget* glyph_area(Entry& entry, int choice)
+    {
+        GtkWidget* area = gtk_drawing_area_new();
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), GLYPH);
+        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), GLYPH);
+        gtk_widget_set_halign(area, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
+        g_object_set_data(G_OBJECT(area), "choice", GINT_TO_POINTER(choice));
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), [](GtkDrawingArea* a, cairo_t* cr, int w, int h, gpointer data)
+        {
+            const Entry& e = *static_cast<Entry*>(data);
+            const auto found = e.glyphs.find(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a), "choice")));
+            if (found == e.glyphs.end()) return;
+            GdkRGBA ink;
+            gtk_widget_get_color(GTK_WIDGET(a), &ink);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+            for (const Stroke& stroke : found->second)
+            {
+                for (std::size_t i = 0; i + 1 < stroke.points.size(); i += 2) cairo_line_to(cr, stroke.points[i] * w, (1 - stroke.points[i + 1]) * h);
+                if (stroke.color) cairo_set_source_rgb(cr, (*stroke.color)[0], (*stroke.color)[1], (*stroke.color)[2]);
+                else gdk_cairo_set_source_rgba(cr, &ink);
+                cairo_set_line_width(cr, stroke.width);
+                if (stroke.fill) cairo_fill(cr);
+                else cairo_stroke(cr);
+            }
+        }, &entry, nullptr);
+        entry.pictures[choice] = area;
+        return area;
+    }
+
+    void glyph(const std::string& name, int choice, std::vector<Stroke> strokes)
+    {
+        const auto found = entries.find(name);
+        if (found == entries.end()) throw std::runtime_error("there is no control named " + name);
+        found->second.glyphs[choice] = std::move(strokes);
+        if (const auto area = found->second.pictures.find(choice); area != found->second.pictures.end()) gtk_widget_queue_draw(area->second);
+    }
+
+    GtkWidget* tiles_for(Entry& entry)
+    {
+        GtkWidget* grid = gtk_grid_new();
+        gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+        const int count = static_cast<int>(entry.control.choices.size()), across = count <= MOST_IN_ROW ? count : TILES_IN_ROW;
+        for (int i = 0; i < count; i++)
+        {
+            GtkWidget *tile = gtk_toggle_button_new(), *inside = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *name = gtk_label_new(nullptr);
+            const std::unique_ptr<char, Free> small(g_markup_printf_escaped("<small>%s</small>", entry.control.choices[i].c_str()));
+            gtk_label_set_markup(GTK_LABEL(name), small.get());
+            gtk_box_append(GTK_BOX(inside), glyph_area(entry, i));
+            gtk_box_append(GTK_BOX(inside), name);
+            gtk_button_set_child(GTK_BUTTON(tile), inside);
+            gtk_widget_add_css_class(tile, "m00nny-tile");
+            if (i) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(tile), GTK_TOGGLE_BUTTON(entry.tiles[0]));
+            entry.tiles.push_back(tile);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tile), i == std::get<long>(entry.control.value));
+            g_object_set_data(G_OBJECT(tile), "choice", GINT_TO_POINTER(i));
+            g_signal_connect(tile, "toggled", G_CALLBACK(+[](GtkToggleButton* t, Entry* e)
+            {
+                if (gtk_toggle_button_get_active(t)) e->state->changed(e->control.name, static_cast<long>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(t), "choice"))));
+            }), &entry);
+            gtk_grid_attach(GTK_GRID(grid), tile, i % across, i / across, 1, 1);
+        }
+        return grid;
+    }
+
+    // a slider by factors runs over the logarithm of its value
+    static double to_slider(const Control& c, double value) { return c.log ? std::log10(value) : value; }
+
+    static std::string lines_of(const Entry& entry)
+    {
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(entry.lines));
+        GtkTextIter first, last;
+        gtk_text_buffer_get_bounds(buffer, &first, &last);
+        const std::unique_ptr<char, Free> text(gtk_text_buffer_get_text(buffer, &first, &last, FALSE));
+        return text.get();
+    }
+
     GtkWidget* widget_for(Entry& entry)
     {
         const Control& c = entry.control;
@@ -177,6 +267,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         }
         case Control::CHOICE:
         {
+            if (c.tiles) return tiles_for(entry);
             std::vector<const char*> names;
             for (const std::string& choice : c.choices) names.push_back(choice.c_str());
             names.push_back(nullptr);
@@ -197,10 +288,12 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             GtkAdjustment* adjustment;
             if (c.low && c.high)
             {
-                widget = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, *c.low, *c.high, step);
+                widget = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, to_slider(c, *c.low), to_slider(c, *c.high), c.log ? 0.01 : step);
                 gtk_scale_set_draw_value(GTK_SCALE(widget), TRUE);
                 gtk_scale_set_value_pos(GTK_SCALE(widget), GTK_POS_RIGHT);
-                gtk_scale_set_digits(GTK_SCALE(widget), digits);
+                gtk_scale_set_digits(GTK_SCALE(widget), c.log ? 3 : digits);
+                if (c.log) gtk_scale_set_format_value_func(GTK_SCALE(widget), [](GtkScale*, double value, gpointer) -> char*
+                    { return g_strdup_printf("%.2g", std::pow(10.0, value)); }, nullptr, nullptr);
                 adjustment = gtk_range_get_adjustment(GTK_RANGE(widget));
             }
             else
@@ -209,15 +302,52 @@ struct Window::State : std::enable_shared_from_this<Window::State>
                 gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget), static_cast<guint>(digits));
                 adjustment = gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(widget));
             }
-            gtk_adjustment_set_value(adjustment, value);
+            gtk_adjustment_set_value(adjustment, c.low && c.high ? to_slider(c, value) : value);
             g_signal_connect(adjustment, "value-changed", G_CALLBACK(+[](GtkAdjustment* a, Entry* e)
             {
-                const double v = gtk_adjustment_get_value(a);
+                double v = gtk_adjustment_get_value(a);
+                if (e->control.log)             // two digits are what is shown, and what is meant
+                {
+                    char text[32];
+                    std::snprintf(text, sizeof text, "%.2g", std::pow(10.0, v));
+                    return e->state->changed(e->control.name, std::clamp(std::strtod(text, nullptr), *e->control.low, *e->control.high));
+                }
                 if (e->control.kind == Control::INTEGER) return e->state->changed(e->control.name, std::lround(v));
                 const double power = std::pow(10.0, digits_of(e->control.step > 0 ? e->control.step : 0.01));
                 e->state->changed(e->control.name, std::round(v * power) / power);
             }), &entry);
             return widget;
+        }
+        case Control::BUTTON:
+        {
+            GtkWidget* widget = gtk_button_new_with_label(c.label.c_str());
+            g_signal_connect(widget, "clicked", G_CALLBACK(+[](GtkButton*, Entry* e) { e->state->changed(e->control.name, true); }), &entry);
+            return widget;
+        }
+        case Control::LINES:
+        {
+            GtkWidget* view = gtk_text_view_new();
+            gtk_text_view_set_monospace(GTK_TEXT_VIEW(view), TRUE);
+            gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+            for (const auto margin : {gtk_text_view_set_left_margin, gtk_text_view_set_right_margin, gtk_text_view_set_top_margin, gtk_text_view_set_bottom_margin})
+                margin(GTK_TEXT_VIEW(view), 6);
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), std::get<std::string>(c.value).c_str(), -1);
+            GtkEventController* keys = gtk_event_controller_key_new();      // Ctrl+Enter takes it, as Enter does for one line
+            gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+            g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType held, Entry* e) -> gboolean
+            {
+                if ((key != GDK_KEY_Return && key != GDK_KEY_KP_Enter) || !(held & (GDK_CONTROL_MASK | GDK_META_MASK))) return FALSE;
+                e->state->changed(e->control.name, lines_of(*e));
+                return TRUE;
+            }), &entry);
+            gtk_widget_add_controller(view, keys);
+            entry.lines = view;
+            GtkWidget* scroll = gtk_scrolled_window_new();
+            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
+            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+            gtk_widget_set_size_request(scroll, -1, 190);
+            return scroll;
         }
         default:
         {
@@ -239,15 +369,23 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         switch (entry.control.kind)
         {
         case Control::SWITCH: gtk_switch_set_active(GTK_SWITCH(entry.widget), std::get<bool>(value)); break;
-        case Control::CHOICE: gtk_drop_down_set_selected(GTK_DROP_DOWN(entry.widget), static_cast<guint>(std::get<long>(value))); break;
+        case Control::CHOICE:
+            if (entry.control.tiles) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entry.tiles.at(static_cast<std::size_t>(std::get<long>(value)))), TRUE); break; }
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(entry.widget), static_cast<guint>(std::get<long>(value))); break;
         case Control::INTEGER:
         case Control::REAL:
         {
             const double v = entry.control.kind == Control::INTEGER ? static_cast<double>(std::get<long>(value)) : std::get<double>(value);
             gtk_adjustment_set_value(GTK_IS_RANGE(entry.widget) ? gtk_range_get_adjustment(GTK_RANGE(entry.widget))
-                                     : gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(entry.widget)), v);
+                                     : gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(entry.widget)),
+                                     GTK_IS_RANGE(entry.widget) ? to_slider(entry.control, v) : v);
             break;
         }
+        case Control::BUTTON: if (tell) changed(name, true); break;
+        case Control::LINES:
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(entry.lines)), std::get<std::string>(value).c_str(), -1);
+            if (tell) changed(name, value);
+            break;
         default:
             gtk_editable_set_text(GTK_EDITABLE(entry.widget), std::get<std::string>(value).c_str());
             if (tell) changed(name, value);
@@ -380,6 +518,169 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         }
     }
 
+    // ── over the field ──
+
+    // the field's own place in the area, in the area's pixels
+    std::array<double, 4> field_box() const
+    {
+        const int w = gtk_widget_get_width(field_area), h = gtk_widget_get_height(field_area);
+        const std::array<float, 4> share = field_view.place(w, h);
+        return {share[0] * w, share[1] * h, share[2] * w, share[3] * h};
+    }
+
+    void point(const char* stage, double x, double y)
+    {
+        if (!owner->on_point || !field_view.shown()) return;
+        const auto [left, top, right, bottom] = field_box();
+        const double across = (x - left) / (right - left), up = (bottom - y) / (bottom - top);
+        guard([&] { owner->on_point(stage, span.x0 + std::clamp(across, 0.0, 1.0) * (span.x1 - span.x0), span.y0 + std::clamp(up, 0.0, 1.0) * (span.y1 - span.y0)); });
+    }
+
+    void draw_over(cairo_t* cr)
+    {
+        if (!field_view.shown()) return;
+        const auto [left, top, right, bottom] = field_box();
+        const double wide = right - left, tall = bottom - top;
+        const auto x_of = [&](double x) { return left + (x - span.x0) / (span.x1 - span.x0) * wide; };
+        const auto y_of = [&](double y) { return bottom - (y - span.y0) / (span.y1 - span.y0) * tall; };
+        const auto put = [&](const std::string& text, double x, double y, double lean)     // on a light plate; lean: 0 left, 1 right of x
+        {
+            const Layout layout = layout_of(field_text, text);
+            const auto [w, h] = size_of(layout);
+            x = std::clamp(x - lean * w, left + 5, std::max(left + 5, right - w - 5));
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.82);
+            cairo_rectangle(cr, x - 4, y - 1, w + 8, h + 2);
+            cairo_fill(cr);
+            cairo_set_source_rgb(cr, 0.12, 0.12, 0.13);
+            cairo_move_to(cr, x, y);
+            pango_cairo_show_layout(cr, layout.get());
+            return std::pair<double, double>(x + w, h);
+        };
+        cairo_save(cr);
+        cairo_rectangle(cr, left, top, wide, tall);
+        cairo_clip(cr);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        constexpr int DARKS = 8;                // segments as dark as each other are one path
+        for (const bool halo : {true, false})   // light under the lines, so that they are seen on dark colours too
+        for (int dark = 1; dark <= DARKS; dark++)
+        {
+            for (const Segment& s : segments)
+            {
+                if (std::clamp(static_cast<int>(std::lround(s[4] * DARKS)), 0, DARKS) != dark) continue;
+                cairo_move_to(cr, x_of(s[0]), y_of(s[1]));
+                cairo_line_to(cr, x_of(s[2]), y_of(s[3]));
+            }
+            const double shade = static_cast<double>(dark) / DARKS;
+            cairo_set_line_width(cr, halo ? 3.0 : 1.3);
+            if (halo) cairo_set_source_rgba(cr, 1, 1, 1, 0.55 * shade);
+            else cairo_set_source_rgba(cr, 0.05, 0.05, 0.08, shade);
+            cairo_stroke(cr);
+        }
+        cairo_restore(cr);
+
+        const double line = size_of(layout_of(field_text, "0")).second;
+        if (span.ruler)
+        {
+            cairo_set_line_width(cr, 1);
+            for (const double t : Plot::ticks(span.x0, span.x1, 6))
+            {
+                const double x = std::floor(x_of(t)) + 0.5;
+                cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
+                cairo_move_to(cr, x, bottom), cairo_line_to(cr, x, bottom - 6), cairo_stroke(cr);
+                if (t > span.x0) put(number_text(t), x, bottom - line - 9, 0.5);
+            }
+            for (const double t : Plot::ticks(span.y0, span.y1, 6))
+            {
+                const double y = std::floor(y_of(t)) + 0.5;
+                cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
+                cairo_move_to(cr, left, y), cairo_line_to(cr, left + 6, y), cairo_stroke(cr);
+                if (t > span.y0 && y - line / 2 > top + (legend.title.empty() ? 0 : 2.5 * line)) put(number_text(t), left + 12, y - line / 2, 0);
+            }
+        }
+        if (legend.title.empty()) return;
+        put(legend.title, left + 8, top + 7, 0);
+        // the bar, at the upper right: its colours from low to high, the numbers beside, the words after them
+        const double length = std::min(170.0, 0.4 * tall), thick = 14, x = right - 12 - thick, y = top + 12;
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.82);
+        cairo_rectangle(cr, x - 4, y - 4, thick + 8, length + 8);
+        cairo_fill(cr);
+        for (int i = 0; i < static_cast<int>(length); i++)
+        {
+            const std::array<float, 3> color = FieldView::shade(field_view.magnitude, 1 - static_cast<float>(i) / static_cast<float>(length));
+            cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+            cairo_rectangle(cr, x, y + i, thick, 1.5);
+            cairo_fill(cr);
+        }
+        const auto named = [&](double value, const std::string& word)
+        {
+            char text[32];
+            std::snprintf(text, sizeof text, "%.3g", value);
+            return word.empty() ? std::string(text) : word + "  " + text;
+        };
+        const double end = field_view.end();
+        put(named(end, legend.high), x - 10, y - 2, 1);
+        put(named(field_view.magnitude ? end / 2 : 0, legend.middle), x - 10, y + (length - line) / 2, 1);
+        put(named(field_view.magnitude ? 0 : -end, legend.low), x - 10, y + length - line + 2, 1);
+    }
+
+    void redraw_field()
+    {
+        gtk_gl_area_queue_render(GTK_GL_AREA(field_area));
+        gtk_widget_queue_draw(field_text);
+    }
+
+    GtkWidget* build_over()
+    {
+        field_text = gtk_drawing_area_new();
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(field_text), [](GtkDrawingArea*, cairo_t* cr, int, int, gpointer data)
+            { State& state = *static_cast<State*>(data); state.guard([&] { state.draw_over(cr); }); }, this, nullptr);
+        GtkGesture* drag = gtk_gesture_drag_new();
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag*, double x, double y, State* state) { state->point("begin", x, y); }), this);
+        const auto moved = [](GtkGestureDrag* g, double dx, double dy, State* state, const char* stage)
+        {
+            double x = 0, y = 0;
+            if (gtk_gesture_drag_get_start_point(g, &x, &y)) state->point(stage, x + dx, y + dy);
+        };
+        static const auto go = moved;
+        g_signal_connect(drag, "drag-update", G_CALLBACK(+[](GtkGestureDrag* g, double dx, double dy, State* s) { go(g, dx, dy, s, "move"); }), this);
+        g_signal_connect(drag, "drag-end", G_CALLBACK(+[](GtkGestureDrag* g, double dx, double dy, State* s) { go(g, dx, dy, s, "end"); }), this);
+        gtk_widget_add_controller(field_text, GTK_EVENT_CONTROLLER(drag));
+        GtkWidget* overlay = gtk_overlay_new();
+        gtk_overlay_set_child(GTK_OVERLAY(overlay), field_area);
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), field_text);
+        return overlay;
+    }
+
+    void filed(GFile* file)
+    {
+        const std::unique_ptr<char, Free> path(file ? g_file_get_path(file) : nullptr);
+        if (path && owner && owner->on_file) guard([&] { owner->on_file(path.get()); });
+    }
+
+    void ask_file(const std::string& title)
+    {
+        GtkFileDialog* dialog = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dialog, title.c_str());
+        gtk_file_dialog_open(dialog, GTK_WINDOW(window), nullptr, [](GObject* source, GAsyncResult* result, gpointer data)
+        {
+            const std::unique_ptr<std::shared_ptr<State>> state(static_cast<std::shared_ptr<State>*>(data));
+            const std::unique_ptr<GFile, Unref> file(gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, nullptr));
+            if ((*state)->window) (*state)->filed(file.get());
+        }, new std::shared_ptr<State>(shared_from_this()));
+        g_object_unref(dialog);
+    }
+
+    void take_files()
+    {
+        GtkDropTarget* drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+        g_signal_connect(drop, "drop", G_CALLBACK(+[](GtkDropTarget*, const GValue* value, double, double, State* state) -> gboolean
+        {
+            for (GSList* one = gdk_file_list_get_files(static_cast<GdkFileList*>(g_value_get_boxed(value))); one; one = one->next) state->filed(G_FILE(one->data));
+            return TRUE;
+        }), this);
+        gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(drop));
+    }
+
     void pick(double x)
     {
         if (!plot_shown || !owner->on_pick || !(plot.right > plot.left)) return;
@@ -432,6 +733,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_widget_set_margin_end(panel, MARGIN);
         gtk_widget_set_margin_top(panel, MARGIN);
         gtk_widget_set_margin_bottom(panel, MARGIN);
+        GtkWidget *folded = nullptr, *expander = nullptr, *buttons = nullptr;        // buttons that follow each other share a row
         for (const Control& control : options.controls)
         {
             Entry& entry = entries[control.name];
@@ -443,10 +745,40 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_label_set_mnemonic_widget(GTK_LABEL(label), entry.widget);
             gtk_widget_set_hexpand(label, TRUE);
             if (!control.help.empty()) gtk_widget_set_tooltip_text(entry.row, control.help.c_str());
-            gtk_box_append(GTK_BOX(entry.row), label);
-            gtk_box_append(GTK_BOX(entry.row), entry.widget);
-            gtk_box_append(GTK_BOX(panel), entry.row);
+            if (control.kind == Control::BUTTON) g_object_ref_sink(label), g_object_unref(label);     // it is on the button
+            else gtk_box_append(GTK_BOX(entry.row), label);
+            if (control.glyph)
+            {
+                GtkWidget* beside = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                gtk_box_append(GTK_BOX(beside), glyph_area(entry, -1));
+                gtk_widget_set_hexpand(entry.widget, TRUE);
+                gtk_box_append(GTK_BOX(beside), entry.widget);
+                gtk_box_append(GTK_BOX(entry.row), beside);
+            }
+            else gtk_box_append(GTK_BOX(entry.row), entry.widget);
+            if (control.kind == Control::LINES)
+            {
+                GtkWidget* take = gtk_button_new_with_label(control.choices.empty() ? "Apply (Ctrl+Enter)" : control.choices[0].c_str());
+                g_signal_connect(take, "clicked", G_CALLBACK(+[](GtkButton*, Entry* e) { e->state->changed(e->control.name, lines_of(*e)); }), &entry);
+                gtk_box_append(GTK_BOX(entry.row), take);
+            }
+            if (control.more && !folded)
+            {
+                expander = gtk_expander_new("\u22ef");
+                folded = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+                gtk_expander_set_child(GTK_EXPANDER(expander), folded);
+            }
+            GtkWidget* const to = control.more ? folded : panel;
+            if (control.kind != Control::BUTTON) buttons = nullptr;
+            else if (!buttons)
+            {
+                buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                gtk_box_set_homogeneous(GTK_BOX(buttons), TRUE);
+                gtk_box_append(GTK_BOX(to), buttons);
+            }
+            gtk_box_append(GTK_BOX(buttons ? buttons : to), entry.row);
         }
+        if (expander) gtk_box_append(GTK_BOX(panel), expander);
         GtkWidget* scroll = gtk_scrolled_window_new();
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), panel);
@@ -457,6 +789,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     void build()
     {
+        GtkCssProvider* style = gtk_css_provider_new();
+        gtk_css_provider_load_from_data(style, "button.m00nny-tile { padding: 3px 1px; }", -1);      // load_from_string is of GTK 4.12
+        gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        g_object_unref(style);
         window = gtk_window_new();
         gtk_window_set_title(GTK_WINDOW(window), options.title.c_str());
         gtk_window_set_default_size(GTK_WINDOW(window), options.width, options.height);
@@ -487,7 +823,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_widget_set_margin_bottom(status_label, 8);
 
         GtkWidget* shown = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        for (GtkWidget* widget : {field_area, build_plot(), status_label}) gtk_box_append(GTK_BOX(shown), widget);
+        for (GtkWidget* widget : {build_over(), build_plot(), status_label}) gtk_box_append(GTK_BOX(shown), widget);
         GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_box_append(GTK_BOX(row), shown);
         if (!options.controls.empty())
@@ -496,6 +832,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_box_append(GTK_BOX(row), build_panel());
         }
         gtk_window_set_child(GTK_WINDOW(window), row);
+        take_files();
     }
 
     void take_down()
@@ -505,7 +842,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         settle = 0;
         set_turn(0);
         gtk_window_destroy(GTK_WINDOW(window));
-        window = field_area = plot_area = plot_text = status_label = nullptr;
+        window = field_area = field_text = plot_area = plot_text = status_label = nullptr;
         entries.clear();
     }
 
@@ -575,13 +912,29 @@ void Window::quit() { state->post([](State& s) { if (s.loop) g_main_loop_quit(s.
 
 void Window::field(std::shared_ptr<const FieldImage> image)
 {
-    state->post([image = std::move(image)](State& s) { s.field_view.set(image); gtk_gl_area_queue_render(GTK_GL_AREA(s.field_area)); });
+    state->post([image = std::move(image)](State& s) { s.field_view.set(image); s.redraw_field(); });
 }
 
 void Window::magnitude(bool on)
 {
-    state->post([on](State& s) { s.field_view.magnitude = on; gtk_gl_area_queue_render(GTK_GL_AREA(s.field_area)); });
+    state->post([on](State& s) { s.field_view.magnitude = on; s.redraw_field(); });
 }
+
+void Window::scale(double value) { state->post([value](State& s) { s.field_view.scale = static_cast<float>(value); s.redraw_field(); }); }
+void Window::legend(Legend legend) { state->post([legend = std::move(legend)](State& s) { s.legend = legend; gtk_widget_queue_draw(s.field_text); }); }
+void Window::span(Span span) { state->post([span](State& s) { s.span = span; gtk_widget_queue_draw(s.field_text); }); }
+
+void Window::segments(std::vector<Segment> segments)
+{
+    state->post([segments = std::move(segments)](State& s) { s.segments = segments; gtk_widget_queue_draw(s.field_text); });
+}
+
+void Window::glyph(const std::string& name, int choice, std::vector<Stroke> strokes)
+{
+    state->post([name, choice, strokes = std::move(strokes)](State& s) { s.glyph(name, choice, strokes); });
+}
+
+void Window::ask_file(std::string title) { state->post([title = std::move(title)](State& s) { s.ask_file(title); }); }
 
 void Window::turning(double seconds) { state->post([seconds](State& s) { s.set_turn(seconds); }); }
 
@@ -654,6 +1007,12 @@ void Window::run() {}
 void Window::quit() {}
 void Window::field(std::shared_ptr<const FieldImage>) {}
 void Window::magnitude(bool) {}
+void Window::scale(double) {}
+void Window::legend(Legend) {}
+void Window::span(Span) {}
+void Window::segments(std::vector<Segment>) {}
+void Window::glyph(const std::string&, int, std::vector<Stroke>) {}
+void Window::ask_file(std::string) {}
 void Window::turning(double) {}
 void Window::curves(std::vector<Curve>) {}
 void Window::marker(std::optional<double>) {}
