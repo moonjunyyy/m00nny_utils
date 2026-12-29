@@ -35,7 +35,7 @@ class Window(native.Window):
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel)
+                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event)
         for _p in self._infos.values():
             if _p.tiles:
                 for _i, _choice in enumerate(_p.choices):
@@ -55,6 +55,11 @@ class Window(native.Window):
 
     def filed(self, path):
         """A file was dropped on the window, or chosen after ask_file."""
+
+    def event(self, kind, name, number):
+        """"key": one was pressed on the field (name: "delete", "ctrl+shift+z", ..); "cursor": the user's is on this line of a text control
+        (name). True: it was for something."""
+        return False
 
     def pressed(self, name):
         """A button of the panel (param(False, button=True))."""

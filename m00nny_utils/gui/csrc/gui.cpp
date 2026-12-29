@@ -200,12 +200,12 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", "on_event", NULL};
     const char *title, *x_label = "", *y_label = "";
-    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL;
+    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL, *on_event = Py_None;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOi", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOiO", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel, &on_event)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {
@@ -261,6 +261,15 @@ Window_init
             const Ref answer(PyObject_CallFunction(self->on_file, "s", path.c_str()));
             tell_error(self->window);
         };
+        self->on_event = on_event == Py_None ? NULL : Py_NewRef(on_event);
+        if (self->on_event) window->on_event = [self](const std::string& kind, const std::string& name, long number)
+        {
+            const LibM00nnyGILScope gil;
+            const Ref answer(PyObject_CallFunction(self->on_event, "ssl", kind.c_str(), name.c_str(), number));
+            const bool taken = answer && PyObject_IsTrue(answer.object) == 1;
+            tell_error(self->window);
+            return taken;
+        };
         window->on_beat = []            // Ctrl-C, which Python only notes until someone asks
         {
             const LibM00nnyGILScope gil;
@@ -279,6 +288,7 @@ Window_traverse
     Py_VISIT(self->on_pick);
     Py_VISIT(self->on_point);
     Py_VISIT(self->on_file);
+    Py_VISIT(self->on_event);
     return 0;
 }
 
@@ -290,6 +300,7 @@ Window_clear
     Py_CLEAR(self->on_pick);
     Py_CLEAR(self->on_point);
     Py_CLEAR(self->on_file);
+    Py_CLEAR(self->on_event);
     return 0;
 }
 
@@ -376,6 +387,36 @@ Window_labels
         }
         w.labels(std::move(all));
     });
+}
+
+PyObject*
+Window_mark
+(WindowObject *self, PyObject *args)
+{
+    const char* name;
+    long first, last;
+    if (!PyArg_ParseTuple(args, "sll", &name, &first, &last)) return NULL;
+    return with(self, [&](Window& w) { w.mark(name, first, last); });
+}
+
+PyObject*
+Window_text
+(WindowObject *self, PyObject *name)
+{
+    std::string held;
+    const char* of = PyUnicode_AsUTF8(name);
+    if (!of) return NULL;
+    const Ref done(with(self, [&](Window& w) { held = w.text(of); }));
+    return done ? PyUnicode_FromStringAndSize(held.data(), static_cast<Py_ssize_t>(held.size())) : NULL;
+}
+
+PyObject*
+Window_held
+(WindowObject *self, PyObject *)
+{
+    std::string held;
+    const Ref done(with(self, [&](Window& w) { held = w.held(); }));
+    return done ? PyUnicode_FromStringAndSize(held.data(), static_cast<Py_ssize_t>(held.size())) : NULL;
 }
 
 PyObject*

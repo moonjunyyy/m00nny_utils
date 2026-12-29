@@ -51,6 +51,8 @@ def several(count=3, size=0.09, color=None):
 
 
 def tool(choice):
+    if choice == "select":
+        return [([[0.3, 0.9], [0.3, 0.2], [0.46, 0.36], [0.56, 0.12], [0.67, 0.17], [0.57, 0.4], [0.78, 0.42], [0.3, 0.9]], 1, True, None)]
     if choice == "line":
         return [([[0.15, 0.25], [0.85, 0.75]], 6)]
     if choice == "circle":

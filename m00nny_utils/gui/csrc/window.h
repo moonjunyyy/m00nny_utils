@@ -104,6 +104,8 @@ public:
     // the button is pressed on the field ("begin"), moved ("move"), let go ("end"): where, in the field's span
     std::function<void(const std::string&, double, double)> on_point;
     std::function<void(const std::string&)> on_file;    // the path of a file dropped on the window, or chosen by ask_file
+    // a key on the field ("key", such as "ctrl+shift+z", 0), or the user's cursor on another line of a text ("cursor", its control, the line)
+    std::function<bool(const std::string&, const std::string&, long)> on_event;     // true: it was for something
     std::function<bool()> on_beat;                      // five times a second; false ends `run`
 
     void run();                                         // until the window is closed or `quit`
@@ -117,6 +119,9 @@ public:
     void segments(std::vector<Segment> segments);       // drawn over the field
     void labels(std::vector<Label> labels);             // words on the field
     void glyph(const std::string& name, int choice, std::vector<Stroke> strokes);   // of a control (-1), or of one of its choices
+    void mark(const std::string& name, long first, long last);     // lines of a text that stand out, and are brought to sight; first < 0: none
+    std::string text(const std::string& name) const;    // of a text control, as it reads now; by the window's thread
+    std::string held() const;                           // "shift", "ctrl", "alt": the keys held at the last press or move of the button; by the window's thread
     void ask_file(std::string title);
     void turning(double seconds);                       // of one turn of the field's phase; 0 holds it still
     void curves(std::vector<Curve> curves);

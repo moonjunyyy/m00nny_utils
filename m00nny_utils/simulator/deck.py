@@ -9,6 +9,7 @@ x is across, y is up, z (where there is one) is away from the eye. What is writt
 Python. A program makes its own Deck: WORDS names its methods that a script may call, NAMES what else it knows.
 """
 import dataclasses
+import itertools
 import math
 import os
 import sys
@@ -62,7 +63,8 @@ def rounded(points, radius, fine=12):
 @dataclasses.dataclass
 class Region:
     """outlines: closed lines [n][2] in the plane x, y (or x, z when it stands up along y); circle: (middle, radius) in place of them.
-    along: from, to in the third direction, or None: all of it. round: the least radius on it. line: of the script."""
+    along: from, to in the third direction, or None: all of it. round: the least radius on it. line: of the script; where:
+    (line, column, last line, last column) of the call. corners: of a polygon, as they were given. tilted: degrees; plain: bounds() before that."""
     name: str
     material: object
     outlines: list
@@ -71,6 +73,10 @@ class Region:
     stands: bool = False
     round: float = 0.0
     line: int = 0
+    where: tuple = None
+    corners: np.ndarray = None
+    tilted: float = 0.0
+    plain: tuple = None
 
     def flat(self, a, b):
         """How deep in the outlines places are, below 0 outside."""
@@ -134,6 +140,15 @@ class Region:
         return np.stack([_x + _r * np.cos(_t), _y + _r * np.sin(_t)], -1)
 
 
+def shifted(what, dx, dy=None):
+    """A script's own (from, to), length, place or points, moved: what the hand writes where it cannot change a number."""
+    if dy is None:
+        _a, _b = (0.0, what) if isinstance(what, (int, float)) else what
+        return _a + dx, _b + dx
+    _p = np.asarray(what, float) + [dx, dy]
+    return tuple(_p) if _p.ndim == 1 else _p
+
+
 class Deck:
     """text: the script. After it has run: sizes {"x": (from, to), ..}, regions, in the order they were written."""
     WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt")
@@ -142,9 +157,9 @@ class Deck:
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
     def __init__(self, text="", folder=".", known=()):
-        self.text, self.folder = text, folder
+        self.text, self.folder, self.known = text, folder, known
         self.sizes, self.regions, self.settings = {}, [], {}
-        _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", **self.NAMES,
+        _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", "shifted": shifted, **self.NAMES,
                   **{_w: getattr(self, _w) for _w in self.WORDS}}
         try:
             exec(compile(text, SCRIPT, "exec"), _names)     # the user's own code, as if started with python
@@ -184,7 +199,7 @@ class Deck:
         _p = np.asarray(points, float)
         if _p.ndim != 2 or _p.shape[1] != 2 or len(_p) < 3:
             raise DeckError(say("a polygon has three points (x, y) or more", "다각형에는 점 (x, y) 가 셋 이상 있어야 합니다"))
-        self._add(name, material, [rounded(_p, round)], z, round=round)
+        self._add(name, material, [rounded(_p, round)], z, round=round, corners=_p)
 
     def cylinder(self, name, material=None, at=(0, 0), diameter=1.0, y=None):
         """One that stands up: at (x, z), from where to where along y."""
@@ -209,8 +224,8 @@ class Deck:
         for _r in self.named(name):
             if _r.stands or _r.circle:
                 raise DeckError(say("what is round is not tilted", "둥근 것은 기울일 수 없습니다"))
-            _all = np.concatenate(_r.outlines)
-            _middle, _a = (_all.min(0) + _all.max(0)) / 2, math.radians(degrees)
+            _r.plain, _r.tilted = _r.plain or _r.bounds(), _r.tilted + float(degrees)
+            _middle, _a = np.array([_r.plain[0] + _r.plain[1], _r.plain[2] + _r.plain[3]]) / 2, math.radians(degrees)
             _r.outlines = [(_l - _middle) @ np.array([[math.cos(_a), math.sin(_a)], [-math.sin(_a), math.cos(_a)]]) + _middle for _l in _r.outlines]
 
     def _whole(self, axis):
@@ -223,7 +238,7 @@ class Deck:
             raise DeckError(say("first comes a name in quotation marks, then the material", '먼저 따옴표로 이름을, 그다음 재료를 씁니다: region("post", gold, x=(1, 2))'))
         if material is None:
             material = self.PLAIN
-        self.regions.append(Region(name, self.made_of(material), outlines, along=None if along is None else pair(along, "z"), line=self.here(), **more))
+        self.regions.append(Region(name, self.made_of(material), outlines, along=None if along is None else pair(along, "z"), line=self.here(), where=self.where(), **more))
 
     def made_of(self, material):
         """What a script gave as a material."""
@@ -244,6 +259,21 @@ class Deck:
         while _frame and _frame.f_code.co_filename != SCRIPT:
             _frame = _frame.f_back
         return _frame.f_lineno - 1 if _frame else 0
+
+    @staticmethod
+    def where():
+        """(line, column, last line, last column) of the call of the script that is being run."""
+        _frame = sys._getframe(1)
+        while _frame and _frame.f_code.co_filename != SCRIPT:
+            _frame = _frame.f_back
+        if _frame is None:
+            return None
+        _line, _last, _column, _end = next(itertools.islice(_frame.f_code.co_positions(), _frame.f_lasti // 2, None))
+        return _line, _column, _last, _end
+
+    def things(self):
+        """All that stands there and can be taken hold of, the uppermost last."""
+        return self.regions
 
     # ── what is drawn on the picture is a line of the script ──
 

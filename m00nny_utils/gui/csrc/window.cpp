@@ -60,6 +60,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         GtkWidget *row = nullptr, *widget = nullptr, *lines = nullptr;
         GtkAdjustment* number = nullptr;
         std::map<int, std::vector<Stroke>> glyphs;
+        long line = -1;                 // of a text, that the cursor is on
         std::map<int, GtkWidget*> pictures;     // where each is drawn
         std::vector<GtkWidget*> tiles;
         State* state = nullptr;
@@ -83,6 +84,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     Span span;
     std::vector<Segment> segments;
     std::vector<Label> labels;
+    std::string held;               // keys, at the last press or move of the button
 
     double turn = 0.0, phase = 0.0;
     gint64 last_frame = 0;
@@ -256,6 +258,30 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     }
 
     // A new line begins under the one before, four places farther in after a colon; a tab is four places.
+    static void mark(GtkTextView* view, long first, long last)
+    {
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
+        GtkTextIter a, b;
+        gtk_text_buffer_get_bounds(buffer, &a, &b);
+        gtk_text_buffer_remove_tag_by_name(buffer, "marked", &a, &b);
+        if (first < 0) return;
+        gtk_text_buffer_get_iter_at_line(buffer, &a, static_cast<int>(first));
+        gtk_text_buffer_get_iter_at_line(buffer, &b, static_cast<int>(last));
+        if (!gtk_text_iter_ends_line(&b)) gtk_text_iter_forward_to_line_end(&b);
+        gtk_text_buffer_apply_tag_by_name(buffer, "marked", &a, &b);
+        gtk_text_view_scroll_to_iter(view, &a, 0.1, FALSE, 0, 0);
+    }
+
+    static std::string named(guint key, GdkModifierType held)
+    {
+        const char* name = gdk_keyval_name(gdk_keyval_to_lower(key));
+        std::string all;
+        if (held & (GDK_CONTROL_MASK | GDK_META_MASK)) all += "ctrl+";
+        if (held & GDK_SHIFT_MASK) all += "shift+";
+        if (held & GDK_ALT_MASK) all += "alt+";
+        return all + (name ? name : "");
+    }
+
     static gboolean indent(GtkTextView* view, bool line)
     {
         GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
@@ -282,12 +308,13 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     {
         static const struct { const char *name, *color; } kinds[] = {{"comment", "#7a7f87"}, {"quoted", "#2f7d4f"}, {"number", "#a3472c"}, {"word", "#2a5da8"}};
         for (const auto& kind : kinds) gtk_text_buffer_create_tag(buffer, kind.name, "foreground", kind.color, nullptr);
+        gtk_text_buffer_create_tag(buffer, "marked", "paragraph-background", "#dfeafc", nullptr);
         const auto paint = +[](GtkTextBuffer* b, gpointer)
         {
             static const std::vector<std::string> words = {"for", "in", "if", "elif", "else", "def", "return", "while", "import", "from", "as", "and", "or", "not", "lambda", "with", "True", "False", "None"};
             GtkTextIter first, last;
             gtk_text_buffer_get_bounds(b, &first, &last);
-            gtk_text_buffer_remove_all_tags(b, &first, &last);
+            for (const auto& kind : kinds) gtk_text_buffer_remove_tag_by_name(b, kind.name, &first, &last);
             const std::unique_ptr<char, Free> held(gtk_text_buffer_get_text(b, &first, &last, FALSE));
             const std::string text = held.get();
             const auto letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; };
@@ -454,6 +481,15 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_widget_set_size_request(scroll, -1, 190);
             gtk_widget_set_vexpand(scroll, TRUE);
             painted(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)));
+            g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), "notify::cursor-position", G_CALLBACK(+[](GObject* b, GParamSpec*, Entry* e)
+            {
+                State& state = *e->state;
+                if (state.quiet || !state.owner || !state.owner->on_event || !gtk_widget_has_focus(e->lines)) return;
+                GtkTextIter at;
+                gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(b), &at, gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(b)));
+                const long line = gtk_text_iter_get_line(&at);
+                if (std::exchange(e->line, line) != line) state.guard([&] { state.owner->on_event("cursor", e->control.name, line); });
+            }), &entry);
             return scroll;
         }
         default:
@@ -633,8 +669,14 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         return {share[0] * w, share[1] * h, share[2] * w, share[3] * h};
     }
 
-    void point(const char* stage, double x, double y)
+    void point(const char* stage, double x, double y, GtkGestureDrag* drag = nullptr)
     {
+        if (drag)
+        {
+            const GdkModifierType now = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(drag));
+            held = named(GDK_KEY_VoidSymbol, now);
+            held.resize(held.rfind('+') == std::string::npos ? 0 : held.rfind('+'));
+        }
         if (!owner->on_point || !field_view.shown()) return;
         const auto [left, top, right, bottom] = field_box();
         const double across = (x - left) / (right - left), up = (bottom - y) / (bottom - top);
@@ -762,16 +804,25 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(field_text), [](GtkDrawingArea*, cairo_t* cr, int, int, gpointer data)
             { State& state = *static_cast<State*>(data); state.guard([&] { state.draw_over(cr); }); }, this, nullptr);
         GtkGesture* drag = gtk_gesture_drag_new();
-        g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag*, double x, double y, State* state) { state->point("begin", x, y); }), this);
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag* g, double x, double y, State* state) { gtk_widget_grab_focus(state->field_text); state->point("begin", x, y, g); }), this);
         const auto moved = [](GtkGestureDrag* g, double dx, double dy, State* state, const char* stage)
         {
             double x = 0, y = 0;
-            if (gtk_gesture_drag_get_start_point(g, &x, &y)) state->point(stage, x + dx, y + dy);
+            if (gtk_gesture_drag_get_start_point(g, &x, &y)) state->point(stage, x + dx, y + dy, g);
         };
         static const auto go = moved;
         g_signal_connect(drag, "drag-update", G_CALLBACK(+[](GtkGestureDrag* g, double dx, double dy, State* s) { go(g, dx, dy, s, "move"); }), this);
         g_signal_connect(drag, "drag-end", G_CALLBACK(+[](GtkGestureDrag* g, double dx, double dy, State* s) { go(g, dx, dy, s, "end"); }), this);
         gtk_widget_add_controller(field_text, GTK_EVENT_CONTROLLER(drag));
+        gtk_widget_set_focusable(field_text, TRUE);
+        GtkEventController* keys = gtk_event_controller_key_new();
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType with, State* state) -> gboolean
+        {
+            bool taken = false;
+            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(key, with), 0); });
+            return taken;
+        }), this);
+        gtk_widget_add_controller(field_text, keys);
         GtkEventController* over = gtk_event_controller_motion_new();
         g_signal_connect(over, "motion", G_CALLBACK(+[](GtkEventControllerMotion*, double x, double y, State* state)
             { state->pointer_x = x; state->pointer_y = y; gtk_widget_queue_draw(state->field_text); }), this);
@@ -1177,6 +1228,23 @@ void Window::labels(std::vector<Label> labels)
     state->post([labels = std::move(labels)](State& s) { s.labels = labels; gtk_widget_queue_draw(s.field_text); });
 }
 
+void Window::mark(const std::string& name, long first, long last)
+{
+    state->post([name, first, last](State& s)
+    {
+        const auto found = s.entries.find(name);
+        if (found != s.entries.end() && found->second.lines) State::mark(GTK_TEXT_VIEW(found->second.lines), first, last);
+    });
+}
+
+std::string Window::text(const std::string& name) const
+{
+    const auto found = state->entries.find(name);
+    return found == state->entries.end() || !found->second.lines ? std::string() : State::lines_of(found->second);
+}
+
+std::string Window::held() const { return state->held; }
+
 void Window::glyph(const std::string& name, int choice, std::vector<Stroke> strokes)
 {
     state->post([name, choice, strokes = std::move(strokes)](State& s) { s.glyph(name, choice, strokes); });
@@ -1280,6 +1348,9 @@ void Window::segments(std::vector<Segment>) {}
 void Window::labels(std::vector<Label>) {}
 void Window::glyph(const std::string&, int, std::vector<Stroke>) {}
 void Window::ask_file(std::string) {}
+void Window::mark(const std::string&, long, long) {}
+std::string Window::text(const std::string&) const { return {}; }
+std::string Window::held() const { return {}; }
 void Window::turning(double) {}
 void Window::curves(std::vector<Curve>) {}
 void Window::marker(std::optional<double>) {}

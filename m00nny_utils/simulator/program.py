@@ -33,6 +33,7 @@ from ..util.params import add_arguments, describe, from_namespace, param  # noqa
 from ..util.words import say
 from . import files, glyphs
 from .scene import Scene
+from .hand import KEYS, Hand
 from .tracers import Tracers
 
 NOTHING = np.zeros((0, 5))
@@ -195,6 +196,14 @@ class Simulator:
     def dragged(self, tool, a, b, settings):
         """The settings {name: value} that a drag with a tool means, where it is no line of the scene."""
         return {}
+
+    def level(self, scene, settings):
+        """Where a deck of three dimensions is cut, or None."""
+        return None
+
+    def editable(self, scene, settings):
+        """Whether the picture is the plane of the script, so that a hand may move what is in it."""
+        return True
 
     def labels(self, state, settings):
         """[(x, y, words), ..] over the picture, such as the names of what stands there."""
@@ -367,6 +376,7 @@ class _Program:
                          groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=_sim.PANEL)
         self.state, self.paused, self.scene = None, False, None
         self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0)
+        self.hand = Hand(self) if _sim.SCRIPT and hasattr(_sim.Scene, "things") else None
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
             self._open(settings.scene)
         else:
@@ -399,6 +409,8 @@ class _Program:
         """The scene is this text now."""
         _before, _sim = self.scene, self.simulator
         text = _sim.read(text)
+        if self.hand is not None and _before is not None and _before.text != text:
+            self.hand.left(_before.text)
         self.set("scene", text)
         try:
             _settings, _scene = _sim.scene_of(dataclasses.replace(self.settings, scene=text or "\n"), self._folder)
@@ -413,6 +425,8 @@ class _Program:
                 fresh |= _name in _sim.FRESH
                 self.set(_name, getattr(_settings, _name))
         self.scene = _scene
+        if self.hand is not None and self.hand.thing() is None:
+            self.hand.hold(None)
         self._arrange()
         self.go(fresh or _before is None or self.begins(_before) != self.begins(_scene))
 
@@ -477,7 +491,40 @@ class _Program:
         if _new:
             self.changed(list(_new))
 
+    def event(self, kind, name, number):
+        if self.hand is None:
+            return False
+        if kind == "cursor":
+            self.hand.line(number)
+            return True
+        return self.hand.key(name)
+
+    def taken(self):
+        """What the user typed in the script and has not run yet is run now."""
+        _text = self.text("scene")
+        if _text and _text != self.settings.scene:         # empty: the window does not have it yet
+            self.write(_text)
+
+    def sketch(self, rows):
+        """Lines of the hand over the picture."""
+        self._sketch = rows
+        self._lines()
+
     def pointed(self, stage, x, y):
+        if self.hand is not None and self.scene is not None and not self.simulator.editable(self.scene, self.settings):
+            return
+        if self.hand is not None and getattr(self.settings, "tool", None) != "select" and stage == "begin":
+            self.hand.hold(None)
+        if self.hand is not None and getattr(self.settings, "tool", None) == "select":
+            if stage == "begin":
+                self._from = x, y
+            _did = self.hand.pointed(stage, x, y)
+            if stage != "end" or _did or self.scene is None:
+                return
+            _new = self.simulator.clicked(self.state, self.settings, x, y)
+            for _name, _value in _new.items():
+                self.set(_name, _value)
+            return self.changed(list(_new)) if _new else self.status(KEYS) if self.hand.held else None
         if stage == "begin":
             self._from = x, y
         if self._from is None or self.scene is None:
@@ -489,6 +536,13 @@ class _Program:
             return self._lines()
         self._from, self._sketch = None, None
         self._lines()
+        if _tool == "erase" and self.hand is not None:
+            _thing = self.hand.at(x, y)
+            if _thing is not None:
+                self.hand.held = None
+                self.hand.hold(_thing)
+                self.hand.key("Delete")
+            return
         if _tool == "erase":
             _at = self.simulator.erased(self.scene, self.state, self.settings, x, y)
             if _at is not None:
@@ -600,7 +654,10 @@ class _Program:
         _curves = _sim.curves(_state, _settings)
         if _curves is not None:
             self.curves(_curves)
-        self.status(self._wrong or _sim.report(_state, _settings))
+        if self.hand is None or not self.hand.busy:             # while something is dragged the line says how the script will read
+            self.status(self._wrong or _sim.report(_state, _settings))
+        if self.hand is not None and self.hand.held is not None and not self.hand.busy:
+            self.hand.draw()                    # the part that is seen may be another
 
     def _lines(self):
         _specks = None if self._tracers is None or self.state is None else self.simulator.specks(self._tracers.segments(), self.state)

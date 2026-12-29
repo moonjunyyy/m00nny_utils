@@ -13,7 +13,7 @@ struct WindowObject
 {
     PyObject_HEAD
     m00nny::gui::Window* window;
-    PyObject *on_change, *on_pick, *on_point, *on_file;
+    PyObject *on_change, *on_pick, *on_point, *on_file, *on_event;
 };
 
 extern "C" {
@@ -31,6 +31,9 @@ PyObject* Window_legend      (WindowObject *self, PyObject *args);
 PyObject* Window_span        (WindowObject *self, PyObject *args);
 PyObject* Window_segments    (WindowObject *self, PyObject *values);
 PyObject* Window_labels      (WindowObject *self, PyObject *list);
+PyObject* Window_mark        (WindowObject *self, PyObject *args);
+PyObject* Window_text        (WindowObject *self, PyObject *name);
+PyObject* Window_held        (WindowObject *self, PyObject *none);
 PyObject* Window_glyph       (WindowObject *self, PyObject *args);
 PyObject* Window_ask_file    (WindowObject *self, PyObject *title);
 PyObject* Window_turning     (WindowObject *self, PyObject *seconds);
@@ -63,6 +66,9 @@ static PyMethodDef Window_methods[] =
     {"span",      (PyCFunction)Window_span,      METH_VARARGS, "(x0, x1, y0, y1, ruler, unit, per): where the field lies; ruler: with numbers along its edges, `per` of the unit for a length of 1."},
     {"segments",  (PyCFunction)Window_segments,  METH_O,       "Lines over the field: rows of x, y, x, y, how dark, 32-bit."},
     {"labels",    (PyCFunction)Window_labels,    METH_O,       "Words on the field: (x, y, text) each, about that place."},
+    {"mark",      (PyCFunction)Window_mark,      METH_VARARGS, "(name, first, last): lines of a text control that stand out; first -1: none."},
+    {"text",      (PyCFunction)Window_text,      METH_O,       "What a text control reads now, taken or not. By the window's thread."},
+    {"held",      (PyCFunction)Window_held,      METH_NOARGS,  "'shift', 'ctrl', 'alt', with + between: the keys held as the button was last pressed or moved. By the window's thread."},
     {"glyph",     (PyCFunction)Window_glyph,     METH_VARARGS, "(name, choice or -1, strokes): the small picture of a control; a stroke is (points, width, fill, color or None)."},
     {"ask_file",  (PyCFunction)Window_ask_file,  METH_O,       "Lets the user choose a file; on_file hears of it, as of one dropped on the window."},
     {"turning",   (PyCFunction)Window_turning,   METH_O,       "Seconds of one turn of the phase; 0 holds it still."},
