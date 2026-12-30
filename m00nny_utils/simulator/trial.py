@@ -41,7 +41,7 @@ def display(size="1280x980"):
 
 def on(number):
     """The environment of a process whose windows go there."""
-    return {**os.environ, "DISPLAY": number, "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1"}
+    return {**os.environ, "DISPLAY": number, "GDK_BACKEND": "x11", "LIBGL_ALWAYS_SOFTWARE": "1", "M00NNY_STATE": os.environ.get("M00NNY_STATE", "")}
 
 
 def use(simulator, settings, user, picture=None):

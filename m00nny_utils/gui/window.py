@@ -30,12 +30,14 @@ class Window(native.Window):
     def __new__(cls, *_, **__):
         return super().__new__(cls)
 
-    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0):
-        """groups: (name, title, text) of the steps of the panel, which is then on the left; a setting says its group (util.params)."""
+    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0, desk=False, panes=()):
+        """groups: (name, title, text) of the steps of the panel, which is then on the left; a setting says its group (util.params).
+        desk: with menus, and panes that can be put elsewhere; panes: (name, what it is called) each."""
+        self._desk = desk
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event)
+                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event, desk, list(panes))
         for _p in self._infos.values():
             if _p.tiles:
                 for _i, _choice in enumerate(_p.choices):
@@ -83,6 +85,11 @@ class Window(native.Window):
             self._follow([name])
         super().set(name, self._kind(_info), self._to_control(_info, value), tell)
 
+    @staticmethod
+    def strokes(glyph):
+        """A glyph as the window takes it."""
+        return _strokes(glyph)
+
     def _follow(self, names):
         """The glyphs beside these controls, as their values are now."""
         for _p in (self._infos[_name] for _name in names):
@@ -100,7 +107,11 @@ class Window(native.Window):
     def _control(self, info):
         return (info.name, info.label, info.help, self._kind(info), self._to_control(info, info.default), info.low, info.high,
                 info.step, [str(_c) for _c in info.names or info.choices or ()], info.log, info.tiles, info.more,
-                info.glyph is not None and not info.tiles, info.unit, info.group)
+                info.glyph is not None and not info.tiles, info.unit, self.group_of(info))
+
+    def group_of(self, info):
+        """Of a setting: where its control is; "tools" is beside the picture, "hidden" nowhere."""
+        return info.group
 
     def _changed(self, changes):
         for _name in [_n for _n in changes if self._infos[_n].button]:

@@ -176,9 +176,11 @@ void tell_error(Window* window)
     const Ref text(PyObject_Str(error));
     std::string line = text ? PyUnicode_AsUTF8(text) : "";
     PyErr_Clear();
-    if (!plain) line = std::string(Py_TYPE(error.object)->tp_name) + ": " + line;
-    window->status(line);
-    if (!plain) PyErr_DisplayException(error);
+    if (plain) return window->status(line);
+    line = std::string(Py_TYPE(error.object)->tp_name) + ": " + line;
+    if (line == window->trouble()) return;      // a fault at each move of the pointer is one fault
+    window->fault(line);
+    PyErr_DisplayException(error);
 }
 
 /* A Python callable that any thread may own, call and let go of. */
@@ -192,6 +194,83 @@ std::shared_ptr<PyObject> shared(PyObject* borrowed)
     });
 }
 
+std::vector<Stroke> strokes_of(PyObject* list)
+{
+    const Ref items(checked(PySequence_Tuple(list)));
+    std::vector<Stroke> strokes;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++)
+    {
+        PyObject *points, *color;
+        Stroke stroke;
+        int fill;
+        if (!PyArg_ParseTuple(PyTuple_GET_ITEM(items.object, i), "OfpO", &points, &stroke.width, &fill, &color)) throw PythonError();
+        const Array array(points, 2);
+        if (array.wide || array.parts != 1 || array.view.shape[1] != 2) throw std::invalid_argument("the points of a stroke are rows of 2 32-bit numbers");
+        const auto* first = static_cast<const float*>(array.view.buf);
+        stroke.points.assign(first, first + 2 * array.view.shape[0]);
+        stroke.fill = fill != 0;
+        Color rgb;
+        if (color != Py_None)
+        {
+            if (!PyArg_ParseTuple(color, "fff", &rgb[0], &rgb[1], &rgb[2])) throw PythonError();
+            stroke.color = rgb;
+        }
+        strokes.push_back(std::move(stroke));
+    }
+    return strokes;
+}
+
+// Of a sequence, each of its items with `take`.
+template <typename T, typename F>
+std::vector<T> each_of(PyObject* list, F&& take)
+{
+    const Ref items(checked(PySequence_Tuple(list)));
+    std::vector<T> all;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++) all.push_back(take(PyTuple_GET_ITEM(items.object, i)));
+    return all;
+}
+
+std::vector<std::pair<std::string, std::string>> pairs_of(PyObject* list)
+{
+    return each_of<std::pair<std::string, std::string>>(list, [](PyObject* one)
+    {
+        const char *a, *b;
+        if (!PyArg_ParseTuple(one, "ss", &a, &b)) throw PythonError();
+        return std::pair<std::string, std::string>(a, b);
+    });
+}
+
+std::vector<MenuItem> menu_of(PyObject* list)       // None: a line; (id, label, keys, state or -1); (label, [items])
+{
+    return each_of<MenuItem>(list, [](PyObject* one)
+    {
+        MenuItem item;
+        if (one == Py_None) { item.line = true; return item; }
+        const char *id, *label, *keys = "";
+        if (PyTuple_Check(one) && PyTuple_GET_SIZE(one) == 2 && !PyUnicode_Check(PyTuple_GET_ITEM(one, 1)))
+        {
+            PyObject* under;
+            if (!PyArg_ParseTuple(one, "sO", &label, &under)) throw PythonError();
+            item.label = label, item.children = menu_of(under);
+            return item;
+        }
+        if (!PyArg_ParseTuple(one, "ss|si", &id, &label, &keys, &item.state)) throw PythonError();
+        item.id = id, item.label = label, item.keys = keys;
+        return item;
+    });
+}
+
+std::vector<Part> parts_of(PyObject* list)
+{
+    return each_of<Part>(list, [](PyObject* one)
+    {
+        const char *title, *path, *note;
+        int on, here;
+        if (!PyArg_ParseTuple(one, "ssspp", &title, &path, &note, &on, &here)) throw PythonError();
+        return Part{title, path, note, on != 0, here != 0};
+    });
+}
+
 } // namespace
 
 // ── Window ───────────────────────────────────────────────────────────────
@@ -200,12 +279,13 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", "on_event", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", "on_event", "desk", "panes", NULL};
     const char *title, *x_label = "", *y_label = "";
-    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL, *on_event = Py_None;
+    PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL, *on_event = Py_None, *panes = NULL;
+    int desk = 0;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOiO", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel, &on_event)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOiOpO", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel, &on_event, &desk, &panes)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {
@@ -225,6 +305,8 @@ Window_init
                 options.groups.push_back({name, head, text});
             }
         }
+        options.desk = desk != 0;
+        if (panes) options.panes = pairs_of(panes);
         auto window = std::make_unique<Window>(std::move(options));
         self->on_change = on_change == Py_None ? NULL : Py_NewRef(on_change);
         self->on_pick = on_pick == Py_None ? NULL : Py_NewRef(on_pick);
@@ -429,28 +511,7 @@ Window_glyph
     if (!PyArg_ParseTuple(args, "siO", &name, &choice, &list)) return NULL;
     return with(self, [&](Window& w)
     {
-        const Ref items(checked(PySequence_Tuple(list)));
-        std::vector<Stroke> strokes;
-        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items.object); i++)
-        {
-            PyObject *points, *color;
-            Stroke stroke;
-            int fill;
-            if (!PyArg_ParseTuple(PyTuple_GET_ITEM(items.object, i), "OfpO", &points, &stroke.width, &fill, &color)) throw PythonError();
-            const Array array(points, 2);
-            if (array.wide || array.parts != 1 || array.view.shape[1] != 2) throw std::invalid_argument("the points of a stroke are rows of 2 32-bit numbers");
-            const auto* first = static_cast<const float*>(array.view.buf);
-            stroke.points.assign(first, first + 2 * array.view.shape[0]);
-            stroke.fill = fill != 0;
-            Color rgb;
-            if (color != Py_None)
-            {
-                if (!PyArg_ParseTuple(color, "fff", &rgb[0], &rgb[1], &rgb[2])) throw PythonError();
-                stroke.color = rgb;
-            }
-            strokes.push_back(std::move(stroke));
-        }
-        w.glyph(name, choice, std::move(strokes));
+        w.glyph(name, choice, strokes_of(list));
     });
 }
 
@@ -555,6 +616,285 @@ Window_submit
 }
 
 PyObject* Window_cancelled(PyObject *, PyObject *) { return PyBool_FromLong(Window::cancelled()); }
+
+PyObject*
+Window_menus
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.menus(menu_of(a0)); });
+}
+
+PyObject*
+Window_tick
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    int a1;
+    if (!PyArg_ParseTuple(args, "sp", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.tick(a0, a1 != 0); });
+}
+
+PyObject*
+Window_tools
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.tools(each_of<ToolButton>(a0, [](PyObject* one)
+    {
+        ToolButton button;
+        if (one == Py_None) return button;
+        const char *id, *label, *help;
+        PyObject* strokes;
+        if (!PyArg_ParseTuple(one, "sssO", &id, &label, &help, &strokes)) throw PythonError();
+        button.id = id, button.label = label, button.help = help, button.strokes = strokes_of(strokes);
+        return button;
+    })); });
+}
+
+PyObject*
+Window_actions
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.actions(each_of<ActionButton>(a0, [](PyObject* one)
+    {
+        const char *id, *label;
+        int on;
+        if (!PyArg_ParseTuple(one, "ssp", &id, &label, &on)) throw PythonError();
+        return ActionButton{id, label, on != 0};
+    })); });
+}
+
+PyObject*
+Window_arrange
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    if (!PyArg_ParseTuple(args, "s", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.arrange(a0); });
+}
+
+PyObject*
+Window_letters
+(WindowObject *self, PyObject *args)
+{
+    int a0;
+    double a1;
+    if (!PyArg_ParseTuple(args, "pd", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.letters(a0 != 0, a1); });
+}
+
+PyObject*
+Window_ask
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    const char* a2;
+    if (!PyArg_ParseTuple(args, "sss", &a0, &a1, &a2)) return NULL;
+    return with(self, [&](Window& w) { w.ask(a0, a1, a2); });
+}
+
+PyObject*
+Window_question
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    const char* a2;
+    PyObject* a3;
+    if (!PyArg_ParseTuple(args, "sssO", &a0, &a1, &a2, &a3)) return NULL;
+    return with(self, [&](Window& w) { w.question(a0, a1, a2, each_of<std::string>(a3, text_of)); });
+}
+
+PyObject*
+Window_open
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    const char* a2;
+    if (!PyArg_ParseTuple(args, "sss", &a0, &a1, &a2)) return NULL;
+    return with(self, [&](Window& w) { w.open(a0, a1, a2); });
+}
+
+PyObject*
+Window_close
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    if (!PyArg_ParseTuple(args, "s", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.close(a0); });
+}
+
+PyObject*
+Window_show
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    if (!PyArg_ParseTuple(args, "s", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.show(a0); });
+}
+
+PyObject*
+Window_title
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    int a2;
+    int a3;
+    if (!PyArg_ParseTuple(args, "sspp", &a0, &a1, &a2, &a3)) return NULL;
+    return with(self, [&](Window& w) { w.title(a0, a1, a2 != 0, a3 != 0); });
+}
+
+PyObject*
+Window_write_file
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    if (!PyArg_ParseTuple(args, "ss", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.write_file(a0, a1); });
+}
+
+PyObject*
+Window_problems
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    PyObject* a1;
+    if (!PyArg_ParseTuple(args, "sO", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.problems(a0, each_of<Problem>(a1, [](PyObject* one)
+    {
+        Problem problem;
+        const char* text;
+        if (!PyArg_ParseTuple(one, "ls", &problem.line, &text)) throw PythonError();
+        problem.text = text;
+        return problem;
+    })); });
+}
+
+PyObject*
+Window_offer
+(WindowObject *self, PyObject *args)
+{
+    long a0;
+    PyObject* a1;
+    if (!PyArg_ParseTuple(args, "lO", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.offer(a0, each_of<Offer>(a1, [](PyObject* one)
+    {
+        const char *label, *insert, *what, *detail;
+        if (!PyArg_ParseTuple(one, "ssss", &label, &insert, &what, &detail)) throw PythonError();
+        return Offer{label, insert, what, detail};
+    })); });
+}
+
+PyObject*
+Window_hint
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    const char* a1;
+    if (!PyArg_ParseTuple(args, "ss", &a0, &a1)) return NULL;
+    return with(self, [&](Window& w) { w.hint(a0, a1); });
+}
+
+PyObject*
+Window_words
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.words(each_of<std::string>(a0, text_of)); });
+}
+
+PyObject*
+Window_parts
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.parts(parts_of(a0)); });
+}
+
+PyObject*
+Window_files
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.files(parts_of(a0)); });
+}
+
+PyObject*
+Window_side
+(WindowObject *self, PyObject *args)
+{
+    int a0;
+    if (!PyArg_ParseTuple(args, "p", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.side(a0 != 0); });
+}
+
+PyObject*
+Window_point
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    long a1;
+    long a2;
+    if (!PyArg_ParseTuple(args, "sll", &a0, &a1, &a2)) return NULL;
+    return with(self, [&](Window& w) { w.point(a0, a1, a2); });
+}
+
+PyObject*
+Window_act
+(WindowObject *self, PyObject *args)
+{
+    const char* a0;
+    if (!PyArg_ParseTuple(args, "s", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.act(a0); });
+}
+
+PyObject*
+Window_say
+(WindowObject *self, PyObject *args)
+{
+    PyObject* a0;
+    if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
+    return with(self, [&](Window& w) { w.say(pairs_of(a0)); });
+}
+
+PyObject*
+Window_layout
+(WindowObject *self, PyObject *)
+{
+    std::string held;
+    const Ref done(with(self, [&](Window& w) { held = w.layout(); }));
+    return done ? PyUnicode_FromStringAndSize(held.data(), static_cast<Py_ssize_t>(held.size())) : NULL;
+}
+
+PyObject*
+Window_shown
+(WindowObject *self, PyObject *)
+{
+    std::string held;
+    const Ref done(with(self, [&](Window& w) { held = w.shown(); }));
+    return done ? PyUnicode_FromStringAndSize(held.data(), static_cast<Py_ssize_t>(held.size())) : NULL;
+}
+
+PyObject*
+Window_read
+(WindowObject *self, PyObject *key)
+{
+    std::string held;
+    const Ref done(with(self, [&](Window& w) { held = w.read(text_of(key)); }));
+    return done ? PyUnicode_FromStringAndSize(held.data(), static_cast<Py_ssize_t>(held.size())) : NULL;
+}
 
 PyObject*
 Window_get_status

@@ -3,6 +3,16 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.7.0
+
+- 편집기(`gui/csrc/editor`): 줄 번호, 자동완성, 채울 자리가 있는 줄, 쓰는 중의 인자 설명, 틀린 줄, 찾기 · 바꾸기, 접기, 탭. 새 의존성은 없다.
+- 창(`gui/csrc/desk`): 메뉴, 도구줄, 옮기고 떼어 내고 숨기는 판. `Window(desk=True)`. 배치와 열린 파일을 기억한다(`simulator.desk`, `M00NNY_STATE`).
+- `simulator.modules`: 스크립트가 옆의 스크립트를 `import` 한다. `place("파일", at=)`. `simulator.parts`: `# %%` 조각을 끄고, 파일로 떼어 낸다.
+- `simulator.action`: `action(이름, key="f", turn=-30, move=.., over=80, about=.., at=..)`. 키나 단추로 움직이고 다시 누르면 돌아온다. 시간에 따라 가는 프로그램이 `push` · `motion` 으로 받는다.
+- `simulator.help`: 프로그램이 자기 말을 `HELP` 와 `tell` 로 설명한다.
+- 고침: 1.6.0 에서 `Simulator.above` 가 빠져 있었다. 이것을 스스로 만들지 않은 프로그램(flowfield)은 그림을 누를 때마다 `AttributeError` 를 터미널에 쏟았고 그림에서 고치기가 되지 않았다.
+- 고침: 프로그램의 잘못은 상태 줄에 남고, 같은 것은 터미널에 한 번만 나온다. Ctrl+C 는 조용히 끝난다.
+
 ## 1.6.0
 
 - `simulator.hand`, `simulator.edit`: 그림 위에서 편집한다. 고르기, 끌어 옮기기, 손잡이로 늘이기 · 꼭짓점 · 돌리기, 복제(Ctrl+D), 지우기, 화살표, 되돌리기(Ctrl+Z, Ctrl+Shift+Z). 끄는 동안 가까운 변에 붙고(Alt 로 끔), Shift 는 곧게 또는 15° 씩. 고친 결과는 스크립트의 수로 남는다. 반복문이나 함수에서 나온 것은 함께 움직인다.

@@ -48,6 +48,32 @@ PyObject* Window_step        (WindowObject *self, PyObject *name);
 PyObject* Window_set         (WindowObject *self, PyObject *args, PyObject *kwds);
 PyObject* Window_submit      (WindowObject *self, PyObject *args);
 PyObject* Window_cancelled   (PyObject *ignored, PyObject *none);
+PyObject* Window_menus      (WindowObject *self, PyObject *args);
+PyObject* Window_tick       (WindowObject *self, PyObject *args);
+PyObject* Window_tools      (WindowObject *self, PyObject *args);
+PyObject* Window_actions    (WindowObject *self, PyObject *args);
+PyObject* Window_arrange    (WindowObject *self, PyObject *args);
+PyObject* Window_letters       (WindowObject *self, PyObject *args);
+PyObject* Window_ask        (WindowObject *self, PyObject *args);
+PyObject* Window_question   (WindowObject *self, PyObject *args);
+PyObject* Window_open       (WindowObject *self, PyObject *args);
+PyObject* Window_close      (WindowObject *self, PyObject *args);
+PyObject* Window_show       (WindowObject *self, PyObject *args);
+PyObject* Window_title      (WindowObject *self, PyObject *args);
+PyObject* Window_write_file (WindowObject *self, PyObject *args);
+PyObject* Window_problems   (WindowObject *self, PyObject *args);
+PyObject* Window_offer      (WindowObject *self, PyObject *args);
+PyObject* Window_hint       (WindowObject *self, PyObject *args);
+PyObject* Window_words      (WindowObject *self, PyObject *args);
+PyObject* Window_parts      (WindowObject *self, PyObject *args);
+PyObject* Window_files      (WindowObject *self, PyObject *args);
+PyObject* Window_side       (WindowObject *self, PyObject *args);
+PyObject* Window_point         (WindowObject *self, PyObject *args);
+PyObject* Window_act        (WindowObject *self, PyObject *args);
+PyObject* Window_say        (WindowObject *self, PyObject *args);
+PyObject* Window_layout     (WindowObject *self, PyObject *none);
+PyObject* Window_shown      (WindowObject *self, PyObject *none);
+PyObject* Window_read       (WindowObject *self, PyObject *key);
 PyObject* Window_get_status  (WindowObject *self, void *closure);
 PyObject* Window_get_trouble (WindowObject *self, void *closure);
 PyObject* Gui_render_field   (PyObject *module, PyObject *args, PyObject *kwds);
@@ -83,6 +109,32 @@ static PyMethodDef Window_methods[] =
     {"set",       (PyCFunction)(void(*)(void))Window_set, METH_VARARGS | METH_KEYWORDS, "Sets a control; tell: on_change hears of it."},
     {"submit",    (PyCFunction)Window_submit,    METH_VARARGS, "submit(worker, work): work() runs in the worker's thread, unless a newer one comes first."},
     {"cancelled", (PyCFunction)Window_cancelled, METH_NOARGS | METH_STATIC, "Inside a worker's work: has a newer one come?"},
+    {"menus",     (PyCFunction)Window_menus,      METH_VARARGS, "The menus: (label, items) each; an item is None (a line), (label, items) or (id, label, keys, state); state -1: nothing to tick."},
+    {"tick",      (PyCFunction)Window_tick,       METH_VARARGS, "(id, on): of a menu."},
+    {"tools",     (PyCFunction)Window_tools,      METH_VARARGS, "The buttons over everything: (id, label, help, strokes) each, or None: a gap."},
+    {"actions",   (PyCFunction)Window_actions,    METH_VARARGS, "Buttons over the picture for what can be moved: (id, label, on) each."},
+    {"arrange",   (PyCFunction)Window_arrange,    METH_VARARGS, "Puts the panes where layout() said they were."},
+    {"letters",    (PyCFunction)Window_letters,       METH_VARARGS, "(names under the glyphs, points of the script's letters)."},
+    {"ask",       (PyCFunction)Window_ask,        METH_VARARGS, "('save' or 'folder', title, where to begin): on_event hears of the path."},
+    {"question",  (PyCFunction)Window_question,   METH_VARARGS, "(id, text, detail, answers): on_event('answer', id, which); the last is that of who closes it."},
+    {"open",      (PyCFunction)Window_open,       METH_VARARGS, "(key, title, text): one more file of the script's editor, or another text of it."},
+    {"close",     (PyCFunction)Window_close,      METH_VARARGS, "A file of the editor."},
+    {"show",      (PyCFunction)Window_show,       METH_VARARGS, "A file of the editor."},
+    {"title",     (PyCFunction)Window_title,      METH_VARARGS, "(key, title, changed, main)."},
+    {"write_file",(PyCFunction)Window_write_file, METH_VARARGS, "(key, text): so that it can be gone back from."},
+    {"problems",  (PyCFunction)Window_problems,   METH_VARARGS, "(key, [(line, what), ..])."},
+    {"offer",     (PyCFunction)Window_offer,      METH_VARARGS, "(from, [(label, insert, what, detail), ..]): what may stand where the cursor is."},
+    {"hint",      (PyCFunction)Window_hint,       METH_VARARGS, "(markup, what is wrong): under the script."},
+    {"words",     (PyCFunction)Window_words,      METH_VARARGS, "Words of the script that are coloured."},
+    {"parts",     (PyCFunction)Window_parts,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},
+    {"files",     (PyCFunction)Window_files,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},
+    {"side",      (PyCFunction)Window_side,       METH_VARARGS, "Whether the lists beside the script are seen."},
+    {"point",     (PyCFunction)Window_point,         METH_VARARGS, "(key, line, column): the cursor."},
+    {"act",       (PyCFunction)Window_act,        METH_VARARGS, "undo, redo, cut, copy, paste, all, comment, find, copy_line, fold, unfold; field: the picture hears the keys."},
+    {"say",       (PyCFunction)Window_say,        METH_VARARGS, "(name, words): of what is beside the script."},
+    {"layout",    (PyCFunction)Window_layout,     METH_NOARGS,  "Where the panes are and how large. By the window's thread."},
+    {"shown",     (PyCFunction)Window_shown,      METH_NOARGS,  "The key of the file that is seen. By the window's thread."},
+    {"read",      (PyCFunction)Window_read,       METH_O,       "What a file of the editor reads now. By the window's thread."},
     {NULL, NULL, 0, NULL} /* sentinel */
 };
 

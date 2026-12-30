@@ -18,12 +18,17 @@ import numpy as np
 
 from ..util.words import say
 from . import vectors
+from .action import Action
+from .help import Help
+from .modules import Library, text_of
+from .parts import living
 
 SCRIPT = "<script>"
 
 
 class DeckError(ValueError):
-    pass
+    """at: (the path of the file, or None for the script itself; the line, from 0), where that is known."""
+    at = None
 
 
 def pair(value, what):
@@ -115,6 +120,13 @@ class Region:
         _c = self.along or (None, None)
         return tuple(None if _v is None else float(_v) for _v in ((*_a[:2], *_c, *_a[2:]) if self.stands else (*_a, *_c)))
 
+    def moved(self, dx, dy):
+        """It, over there: along x and y, or x and z where it stands up."""
+        self.outlines = [_l + np.array([dx, dy]) for _l in self.outlines]
+        self.circle = self.circle and ((self.circle[0][0] + dx, self.circle[0][1] + dy), self.circle[1])
+        self.corners = None if self.corners is None else self.corners + np.array([dx, dy])
+        self.plain = self.plain and (self.plain[0] + dx, self.plain[1] + dx, self.plain[2] + dy, self.plain[3] + dy, *self.plain[4:])
+
     def lines(self, z=None):
         """Its outline in the picture of x and y: closed lines. z: where it is cut; nothing where it does not reach."""
         if self.stands:
@@ -151,34 +163,65 @@ def shifted(what, dx, dy=None):
 
 class Deck:
     """text: the script. After it has run: sizes {"x": (from, to), ..}, regions, in the order they were written."""
-    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt")
+    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place")
     NAMES = {}
     PLAIN = None                                # the material of what is given none; None: one has to be given
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
     def __init__(self, text="", folder=".", known=()):
         self.text, self.folder, self.known = text, folder, known
-        self.sizes, self.regions, self.settings = {}, [], {}
+        self.sizes, self.regions, self.settings, self.actions = {}, [], {}, []
         _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", "shifted": shifted, **self.NAMES,
                   **{_w: getattr(self, _w) for _w in self.WORDS}}
+        self.library = Library(folder, {**_names, "size": self._size_of_a_part})
+        self.given = frozenset(_names)          # what every script knows
+        self.names = _names | {"__builtins__": self.library.builtins()}         # after it has run: what the script made, too
         try:
-            exec(compile(text, SCRIPT, "exec"), _names)     # the user's own code, as if started with python
+            exec(compile(living(text), SCRIPT, "exec"), self.names)     # the user's own code, as if started with python
             self.done()
         except SyntaxError as _error:
-            raise DeckError(say(f"line {_error.lineno}: {_error.msg}", f"{_error.lineno}번째 줄: 문법 오류 ({_error.msg})")) from None
+            raise self._told(say(f"{_error.msg}", f"문법 오류 ({_error.msg})"), _error.filename, _error.lineno) from None
         except Exception as _error:             # noqa: BLE001  whatever the script did is told with its line
-            _at, _trace = None, _error.__traceback__
+            _file, _line, _trace = None, None, _error.__traceback__
             while _trace:
-                if _trace.tb_frame.f_code.co_filename == SCRIPT:
-                    _at = _trace.tb_lineno
+                _of = _trace.tb_frame.f_code.co_filename
+                if _of == SCRIPT or _of in self.library.used:
+                    _file, _line = _of, _trace.tb_lineno
                 _trace = _trace.tb_next
-            _what = str(_error) if isinstance(_error, ValueError) else f"{type(_error).__name__}: {_error}"
-            raise DeckError((say(f"line {_at}: ", f"{_at}번째 줄: ") if _at else "") + _what) from None
+            raise self._told(str(_error) if isinstance(_error, ValueError) else f"{type(_error).__name__}: {_error}", _file, _line) from None
+
+    @staticmethod
+    def _told(what, file, line):
+        """An error with the place that it is of."""
+        _name = "" if file in (None, SCRIPT) else os.path.basename(file) + " "
+        _made = DeckError((say(f"{_name}line {line}: ", f"{_name}{line}번째 줄: ") if line else "") + what)
+        _made.at = (None if file in (None, SCRIPT) else file, line - 1) if line else None
+        return _made
 
     def done(self):
         """After the last line: what is missing may be said or filled in."""
 
     # ── what a script says ──
+
+    def _size_of_a_part(self, x, y=None, z=None):
+        """In a script that another one uses: only where that one has said none yet."""
+        if not self.sizes:
+            self.size(x, y, z) if y is not None or z is not None else self.size(x, x)
+
+    def place(self, file, at=(0, 0)):
+        """Another script, as if it stood here, all of it moved by (dx, dy)."""
+        _path = os.path.join(self.folder, os.path.expanduser(file))
+        _path += "" if _path.endswith(".py") else ".py"
+        _text = text_of(_path)
+        if _text is None:
+            raise DeckError(say(f"there is no file '{file}'", f"'{file}' 파일이 없습니다"))
+        if self.library.used.count(os.path.abspath(_path)) > 200:
+            raise DeckError(say(f"'{file}' places itself", f"'{file}' 이(가) 자기를 다시 부릅니다"))
+        _before = {id(_r) for _r in self.things()}
+        self.library.run(os.path.abspath(_path), _text)
+        for _r in self.things():
+            if id(_r) not in _before:
+                _r.moved(*map(float, at))
 
     def size(self, x, y, z=None):
         """The box that is shown and reckoned: a length, or (from, to)."""
@@ -228,6 +271,20 @@ class Deck:
             _middle, _a = np.array([_r.plain[0] + _r.plain[1], _r.plain[2] + _r.plain[3]]) / 2, math.radians(degrees)
             _r.outlines = [(_l - _middle) @ np.array([[math.cos(_a), math.sin(_a)], [-math.sin(_a), math.cos(_a)]]) + _middle for _l in _r.outlines]
 
+    def action(self, name, part=None, key="", turn=None, move=None, over=50.0, about=None, at=None):
+        """A part that moves when its key is pressed, and back at the next press. For the programs that go on in time: they have it among their WORDS."""
+        _parts = (name,) if part is None else (part,) if isinstance(part, str) else tuple(part)
+        for _p in _parts:
+            self.named(_p)
+        if turn is None and move is None:
+            raise DeckError(say('say how it moves: action("flap", key="f", turn=-30) or move=(5, 0)', '어떻게 움직일지 적습니다: action("flap", key="f", turn=-30) 또는 move=(5, 0)'))
+        _key = str(key).lower()
+        if _key and (len(_key) > 8 or any(_a.key == _key for _a in self.actions)):
+            raise DeckError(say(f"the key '{key}' is taken, or is no key: one letter or a digit, F2 .. F12", f"'{key}' 키는 이미 쓰였거나 키가 아닙니다. 글자나 숫자 하나, 또는 F2 ~ F12"))
+        if not over > 0:
+            raise DeckError(say("over is how long it takes, above 0", "over 는 걸리는 시간이고 0보다 커야 합니다"))
+        self.actions.append(Action(str(name), _parts, _key, turn, move, float(over), None if about is None else (float(about[0]), float(about[1])), None if at is None else float(at)))
+
     def _whole(self, axis):
         if axis not in self.sizes:
             raise DeckError(say(f"size(x=.., y=..) comes first, or say {axis}=(from, to)", f"size(x=.., y=..) 를 먼저 쓰거나 {axis}=(어디부터, 어디까지) 를 줍니다"))
@@ -274,6 +331,34 @@ class Deck:
     def things(self):
         """All that stands there and can be taken hold of, the uppermost last."""
         return self.regions
+
+    # ── what an editor says of the words ──
+
+    HELP = {
+        "size": Help("size(x=‹20›, y=‹15›)", say("How large the box is that is reckoned.", "계산할 상자의 크기."),
+                     x=say("a length, or (from, to)", "길이, 또는 (어디부터, 어디까지)"), y=say("the same, upward", "같은 꼴, 위쪽"), z=say("where it is given it is three-dimensional", "주면 3차원")),
+        "region": Help('region("‹name›", ‹material›, x=(‹0›, ‹1›), y=(‹0›, ‹1›))', say("A box of a material, from where to where. What is later lies over what is earlier.", "네모난 영역. 나중에 쓴 것이 앞의 것을 덮습니다."),
+                       name=say("a name in quotation marks", "따옴표로 이름"), material=say("what it is of", "재료"), x=say("(from, to); left out: all of it", "(어디부터, 어디까지). 빼면 끝까지"), y=say("(from, to)", "(어디부터, 어디까지)"),
+                       z=say("(from, to), away from the eye", "(어디부터, 어디까지), 안쪽"), round=say("the radius of its corners", "모서리의 반지름")),
+        "circle": Help('circle("‹name›", ‹material›, at=(‹0›, ‹0›), diameter=‹1›)', say("A round one.", "둥근 것."), name=say("a name in quotation marks", "따옴표로 이름"), material=say("what it is of", "재료"),
+                       at=say("(x, y) of its middle", "가운데 (x, y)"), diameter=say("across", "지름"), z=say("(from, to)", "(어디부터, 어디까지)")),
+        "polygon": Help('polygon("‹name›", ‹material›, [(‹0›, ‹0›), (‹2›, ‹0›), (‹1›, ‹2›)])', say("Of three corners or more.", "꼭짓점 셋 이상의 다각형."), name=say("a name in quotation marks", "따옴표로 이름"), material=say("what it is of", "재료"),
+                        points="[(x, y), ..]", z=say("(from, to)", "(어디부터, 어디까지)"), round=say("the radius of its corners", "모서리의 반지름")),
+        "cylinder": Help('cylinder("‹name›", ‹material›, at=(‹0›, ‹0›), diameter=‹1›, y=(‹0›, ‹10›))', say("A post that stands up; size needs z.", "세운 기둥. size 에 z 가 있어야 합니다."), name=say("a name in quotation marks", "따옴표로 이름"),
+                         material=say("what it is of", "재료"), at=say("(x, z) of its middle", "가운데 (x, z)"), diameter=say("across", "지름"), y=say("(from, to), upward", "(어디부터, 어디까지), 위쪽")),
+        "drawing": Help('drawing("‹name›", ‹material›, "‹file.svg›", x=(‹0›, ‹10›))', say("The shape of a picture or an SVG.", "그림이나 SVG 의 형상."), name=say("a name in quotation marks", "따옴표로 이름"), material=say("what it is of", "재료"),
+                        file=say("a PNG or an SVG beside the script", "스크립트 옆의 PNG 나 SVG"), x=say("(from, to)", "(어디부터, 어디까지)"), y=say("where its lowest is, or (from, to)", "아래 끝의 자리, 또는 (어디부터, 어디까지)"), z=say("(from, to)", "(어디부터, 어디까지)")),
+        "tilt": Help('tilt("‹name›", ‹15›)', say("Turns what stands there about its middle.", "놓인 것을 가운데 둘레로 기울입니다."), name=say("which", "무엇을"), degrees=say("against the clock", "도, 반시계 방향")),
+        "place": Help('place("‹file.py›", at=(‹0›, ‹0›))', say("Another script, put here and moved.", "다른 스크립트를 통째로 이 자리에 옮겨 놓습니다."), file=say("a .py beside this one", "옆에 있는 .py"), at=say("(dx, dy): how far it is moved", "(dx, dy): 옮길 만큼")),
+        "action": Help('action("‹name›", "‹part›", key="‹f›", turn=‹-30›, over=‹80›)', say("Moves a part at a key, and back at the next press.", "키를 누르면 부품이 움직이고, 다시 누르면 돌아옵니다."), name=say("what its button is called", "단추에 적힐 이름"),
+                       part=say("a region, or [several]", "움직일 영역, 또는 [여럿]"), key=say('one letter, such as "f"', '글자 하나, 예: "f"'), turn=say("degrees, against the clock; or a function of the time", "도, 반시계 방향. 시간의 함수도 됩니다"),
+                       move=say("(dx, dy); or a function of the time", "(dx, dy). 시간의 함수도 됩니다"), over=say("how long it takes", "걸리는 시간"), about=say("(x, y) of the hinge; left out: its middle", "경첩의 (x, y). 빼면 가운데"), at=say("when it begins by itself", "저절로 시작하는 때")),
+    }
+
+    @classmethod
+    def tell(cls, name):
+        """What one of NAMES is, in a few words."""
+        return ""
 
     # ── what is drawn on the picture is a line of the script ──
 

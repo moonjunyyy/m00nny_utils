@@ -75,12 +75,37 @@ struct Label
     std::string text;
 };
 
+/* Something of a menu: told as on_event("menu", id, 0). keys: "<Control>s" is heard wherever the focus is; after a '~' it is only
+   written there, for what the text or the field hears by itself. state: -1 none, else whether it is ticked. */
+struct MenuItem
+{
+    std::string id, label, keys;
+    int state = -1;
+    bool line = false;                  // a line between others
+    std::vector<MenuItem> children;
+};
+
+/* A button over everything, or (without a name) a gap. */
+struct ToolButton
+{
+    std::string id, label, help;
+    std::vector<Stroke> strokes;
+};
+
+struct ActionButton { std::string id, label; bool on = false; };    // of something that moves when it is told to
+
+struct Problem { long line = 0; std::string text; };                // of a script
+struct Offer { std::string label, insert, what, detail; };          // that may stand where the cursor is; in insert, \u2039..\u203a is to be filled in
+struct Part { std::string title, path, note; bool on = true, here = false; };       // of a script, or a file beside it
+
 struct WindowOptions
 {
     std::string title, x_label, y_label;
     int width = 1180, height = 860, panel = 0;      // panel: how wide the steps are at first; 0: as usual
     std::vector<Control> controls;
     std::vector<Group> groups;          // in their order; none: one panel on the right
+    bool desk = false;                  // with menus, and panes that can be put elsewhere: "script", "settings", "picture", "curves"
+    std::vector<std::pair<std::string, std::string>> panes;     // what these are called
 };
 
 /*
@@ -127,12 +152,43 @@ public:
     void curves(std::vector<Curve> curves);
     void marker(std::optional<double> x);
     void status(std::string text);
+    void fault(std::string text);                       // beside the status, and it stays: something of the program is broken
     void set(const std::string& name, Value value, bool tell);   // tell: on_change hears of it, as of the user's own
     void show_only(std::vector<std::string> names);
     void summary(const std::string& group, std::string text);    // what a step is set to, under its title
     void axes(std::string x_label, std::string y_label);        // of the curves
     void step(const std::string& group);                // chooses a step
     void save(std::string path);                        // the window as it looks, as a PNG
+
+    // of a desk
+    void menus(std::vector<MenuItem> all);
+    void tick(const std::string& id, bool on);          // of a menu
+    void tools(std::vector<ToolButton> all);
+    void actions(std::vector<ActionButton> all);        // over the picture; on_event("action", id, 0)
+    void arrange(std::string layout);                   // as layout() gave it; what it does not name stays
+    std::string layout() const;                         // where the panes are and how large; by the window's thread
+    void letters(bool words, double size);               // names under the glyphs; how large the script is written, in points
+    void ask(std::string kind, std::string title, std::string start);       // "save" or "folder": on_event(kind, path, 0)
+    void question(std::string id, std::string text, std::string detail, std::vector<std::string> answers);      // on_event("answer", id, which)
+
+    // of its script, which has files (Editor)
+    void open(std::string key, std::string title, std::string text);
+    void close(std::string key);
+    void show(std::string key);
+    void title(std::string key, std::string title, bool changed, bool main);    // main: `text` and `set` are of this one
+    std::string read(const std::string& key) const;     // by the window's thread
+    std::string shown() const;                          // by the window's thread
+    void write_file(std::string key, std::string text);
+    void problems(std::string key, std::vector<Problem> all);
+    void offer(long from, std::vector<Offer> all);
+    void hint(std::string markup, std::string wrong);
+    void words(std::vector<std::string> all);
+    void parts(std::vector<Part> all);
+    void files(std::vector<Part> all);
+    void side(bool on);
+    void point(std::string key, long line, long column);
+    void act(std::string what);                         // Editor::act
+    void say(std::vector<std::pair<std::string, std::string>> texts);
 
     void submit(const std::string& worker, std::function<void()> work);
     static bool cancelled();                            // inside a worker's request: has a newer one come?

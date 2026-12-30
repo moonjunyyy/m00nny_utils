@@ -113,7 +113,8 @@ def user(window, until):
     assert window.hand.held[0] == "plate"
 
 
-if __name__ == "__main__":
+def drawing(scene=Deck):
+    """(the class of a simulator that shows a deck, its settings)."""
     import dataclasses
 
     from m00nny_utils.simulator import glyphs, program
@@ -133,7 +134,7 @@ if __name__ == "__main__":
 
     class Drawing(Simulator):
         NAME, TITLE, FIRST, SCRIPT = "drawing", "drawing", "one", ".py"
-        Scene = Deck
+        Scene = scene
 
         def play(self, settings, scene, before):
             yield scene, 0.0
@@ -146,4 +147,9 @@ if __name__ == "__main__":
             return sum((r.depth(x, y) > 0).astype(float) for r in state.regions) + 0 * x
 
     Drawing.EXAMPLES, Drawing.VIEWS, Drawing.TOOLS, Drawing.Settings = EXAMPLES, VIEWS, TOOLS, Settings
+    return Drawing, Settings
+
+
+if __name__ == "__main__":
+    Drawing, Settings = drawing()
     use(Drawing(), Settings(), user, sys.argv[1])
