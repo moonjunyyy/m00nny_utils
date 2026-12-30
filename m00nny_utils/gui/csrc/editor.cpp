@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "platform.h"
+#include "theme.h"
 
 #ifdef LIBM00NNY_GTK
 #include <algorithm>
@@ -16,7 +17,7 @@ constexpr const char *FIELD_IN = "\u2039", *FIELD_OUT = "\u203a";       // round
 struct Free { void operator()(void* p) const { g_free(p); } };
 using Held = std::unique_ptr<char, Free>;
 
-const struct { const char *name, *color; } KINDS[] = {{"comment", "#7a7f87"}, {"quoted", "#2f7d4f"}, {"number", "#a3472c"}, {"word", "#2a5da8"}, {"known", "#7a3e9d"}};
+const struct { const char *name, *color, *on_dark; } KINDS[] = {{"comment", "#7a7f87", "#7f8691"}, {"quoted", "#2f7d4f", "#98c379"}, {"number", "#a3472c", "#e0966b"}, {"word", "#2a5da8", "#7ab0f5"}, {"known", "#7a3e9d", "#cf9ae8"}};
 
 std::string between(GtkTextBuffer* b, const GtkTextIter* from, const GtkTextIter* to)
 {
@@ -101,6 +102,24 @@ Editor::Document* Editor::of(const std::string& key)
     return found == documents.end() ? nullptr : &found->second;
 }
 
+// The colours of a text, as the theme has them.
+void Editor::dye(GtkTextBuffer* b)
+{
+    const Theme& now = theme();
+    GtkTextTagTable* all = gtk_text_buffer_get_tag_table(b);
+    const auto set = [&](const char* tag, const char* what, const char* color) { g_object_set(gtk_text_tag_table_lookup(all, tag), what, color, nullptr); };
+    for (const auto& kind : KINDS) set(kind.name, "foreground", now.of(kind.color, kind.on_dark));
+    set("part", "foreground", now.of("#3b4350", "#d5dae2")), set("part", "paragraph-background", now.of("#eceff3", "#30343b"));
+    set("marked", "paragraph-background", now.of("#dfeafc", "#263a57"));
+    set("found", "background", now.of("#ffe58a", "#6b5718")), set("pair", "background", now.of("#cfe3d4", "#3d5a45"));
+}
+
+void Editor::dye()
+{
+    for (auto& [key, one] : documents) dye(one.buffer);
+    if (gutter) gtk_widget_queue_draw(gutter);
+}
+
 // ── the files ──
 
 void Editor::open(const std::string& key, const std::string& title, const std::string& text)
@@ -114,12 +133,12 @@ void Editor::open(const std::string& key, const std::string& title, const std::s
     Document made;
     made.title = title;
     made.buffer = gtk_text_buffer_new(nullptr);
-    for (const auto& kind : KINDS) gtk_text_buffer_create_tag(made.buffer, kind.name, "foreground", kind.color, nullptr);
-    gtk_text_buffer_create_tag(made.buffer, "part", "weight", PANGO_WEIGHT_BOLD, "foreground", "#3b4350", "paragraph-background", "#eceff3", nullptr);
-    gtk_text_buffer_create_tag(made.buffer, "marked", "paragraph-background", "#dfeafc", nullptr);
+    for (const auto& kind : KINDS) gtk_text_buffer_create_tag(made.buffer, kind.name, nullptr);
+    gtk_text_buffer_create_tag(made.buffer, "part", "weight", PANGO_WEIGHT_BOLD, nullptr);
+    gtk_text_buffer_create_tag(made.buffer, "marked", nullptr);
     gtk_text_buffer_create_tag(made.buffer, "wrong", "underline", PANGO_UNDERLINE_ERROR, nullptr);
-    gtk_text_buffer_create_tag(made.buffer, "found", "background", "#ffe58a", nullptr);
-    gtk_text_buffer_create_tag(made.buffer, "pair", "background", "#cfe3d4", nullptr);
+    for (const char* one : {"found", "pair"}) gtk_text_buffer_create_tag(made.buffer, one, nullptr);
+    dye(made.buffer);
     gtk_text_buffer_create_tag(made.buffer, "folded", "invisible", TRUE, nullptr);
     gtk_text_buffer_begin_irreversible_action(made.buffer);
     gtk_text_buffer_set_text(made.buffer, text.c_str(), -1);
@@ -174,8 +193,10 @@ void Editor::show(const std::string& key)
     clear_fields();
     GtkAdjustment* place = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
     if (Document* before = of(shown_key)) before->scroll = gtk_adjustment_get_value(place);
+    const bool other = shown_key != key;
     shown_key = key;
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(text_view), one->buffer);
+    if (other) vim.again(GTK_TEXT_VIEW(text_view));
     gtk_adjustment_set_value(place, one->scroll);
     gtk_widget_queue_draw(gutter);
     draw_tabs();
@@ -401,12 +422,15 @@ void Editor::draw_gutter(cairo_t* cr, int width)
         const bool bad = std::any_of(wrong.begin(), wrong.end(), [&](const Problem& p) { return p.line == line; });
         if (bad)
         {
-            cairo_set_source_rgb(cr, 0.80, 0.18, 0.16);
+            cairo_set_source_rgb(cr, 0.86, 0.26, 0.23);
             cairo_rectangle(cr, 0, wy, 4, h);
             cairo_fill(cr);
         }
-        else if (line == here) cairo_set_source_rgb(cr, 0.16, 0.18, 0.22);
-        else cairo_set_source_rgb(cr, 0.60, 0.63, 0.67);
+        else
+        {
+            const std::array<double, 3> ink = line == here ? theme().of({0.16, 0.18, 0.22}, {0.90, 0.91, 0.93}) : theme().of({0.60, 0.63, 0.67}, {0.45, 0.47, 0.51});
+            cairo_set_source_rgb(cr, ink[0], ink[1], ink[2]);
+        }
         int w = 0, th = 0;
         pango_layout_set_text(layout, std::to_string(line + 1).c_str(), -1);
         pango_layout_get_pixel_size(layout, &w, &th);
@@ -417,7 +441,8 @@ void Editor::draw_gutter(cairo_t* cr, int width)
             GtkTextIter end = at;
             if (!gtk_text_iter_ends_line(&end)) gtk_text_iter_forward_to_line_end(&end);
             const bool shut = gtk_text_iter_has_tag(&end, folded);
-            cairo_set_source_rgb(cr, 0.35, 0.39, 0.45);
+            const std::array<double, 3> ink = theme().of({0.35, 0.39, 0.45}, {0.65, 0.68, 0.73});
+            cairo_set_source_rgb(cr, ink[0], ink[1], ink[2]);
             const double x = width - 11, m = wy + th / 2.0 + 2;
             if (shut) cairo_move_to(cr, x, m - 4), cairo_line_to(cr, x + 5, m), cairo_line_to(cr, x, m + 4);
             else cairo_move_to(cr, x - 1, m - 2), cairo_line_to(cr, x + 7, m - 2), cairo_line_to(cr, x + 3, m + 3);
@@ -677,6 +702,7 @@ gboolean Editor::key(guint key, GdkModifierType held)
     GtkTextBuffer* b = buffer();
     const bool enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter, with = commands(held), alt = held & GDK_ALT_MASK;
     if (enter && with) { close_offers(); if (take) take(); return TRUE; }
+    if (vim.on() && (offered.empty() || key == GDK_KEY_Escape) && vim.key(GTK_TEXT_VIEW(text_view), key, held)) return close_offers(), TRUE;
     if (!offered.empty())
     {
         GtkListBoxRow* row = gtk_list_box_get_selected_row(GTK_LIST_BOX(offers));
@@ -835,6 +861,7 @@ bool Editor::act(const std::string& what)
 {
     if (!text_view) return false;
     GtkTextBuffer* b = buffer();
+    if (what == "vim on" || what == "vim off") { vim.turn(GTK_TEXT_VIEW(text_view), what == "vim on"); return true; }
     if (what == "undo" || what == "redo")
     {
         close_offers();
@@ -1102,7 +1129,7 @@ void Editor::build()
     for (const auto margin : {gtk_text_view_set_left_margin, gtk_text_view_set_right_margin, gtk_text_view_set_top_margin, gtk_text_view_set_bottom_margin}) margin(view, 6);
     GtkEventController* keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint k, guint code, GdkModifierType held, Editor* self) -> gboolean { return self->key(commands(held) ? latin(k, code) : k, held); }), this);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint k, guint code, GdkModifierType held, Editor* self) -> gboolean { return self->key(commands(held) || self->vim.latin() ? latin(k, code) : k, held); }), this);
     gtk_widget_add_controller(text_view, keys);
     GtkEventController* focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "leave", G_CALLBACK(+[](GtkEventControllerFocus*, Editor* self) { self->close_offers(); }), this);
@@ -1148,8 +1175,13 @@ void Editor::build()
     }
     gtk_widget_add_css_class(wrong_label, "m00nny-wrong");
     gtk_widget_set_visible(wrong_label, FALSE);
+    mode_label = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(mode_label), 0), gtk_label_set_ellipsize(GTK_LABEL(mode_label), PANGO_ELLIPSIZE_START);
+    gtk_widget_add_css_class(mode_label, "m00nny-mode"), gtk_widget_set_visible(mode_label, FALSE);
+    vim.say = [this](const std::string& now) { if (text_view) gtk_label_set_text(GTK_LABEL(mode_label), now.c_str()), gtk_widget_set_visible(mode_label, !now.empty()); };
+    vim.act = [this](const std::string& what) { if (what[0] != ':') act(what); else if (tell) tell("vim", what.substr(1), 0); };
     GtkWidget* column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    for (GtkWidget* one : {row, build_find(), scroll, wrong_label, hint_label}) gtk_box_append(GTK_BOX(column), one);
+    for (GtkWidget* one : {row, build_find(), scroll, mode_label, wrong_label, hint_label}) gtk_box_append(GTK_BOX(column), one);
     root = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_paned_set_start_child(GTK_PANED(root), build_side());
     gtk_paned_set_end_child(GTK_PANED(root), column);

@@ -95,6 +95,10 @@ class Assistant:
         self.help = {}
         for _c in reversed(scene.__mro__):
             self.help |= vars(_c).get("HELP", {})
+        self.also = {}                          # what else people call them
+        for _c in reversed(scene.__mro__):
+            for _n, _t in vars(_c).get("ALSO", {}).items():
+                self.also[_n] = self.also.get(_n, "") + " " + _t
         self.words = [_w for _w in scene.WORDS]
         self.names = [_n for _n in scene.NAMES]
 
@@ -116,7 +120,7 @@ class Assistant:
         except (TypeError, ValueError):
             return None
         _all = _all[1:] if name in self.words else _all
-        if name in self.words and any(_p.kind is _p.VAR_KEYWORD for _p in _all):
+        if name in self.words and any(_p.kind is _p.VAR_KEYWORD for _p in _all):       # view(..): the program says what there is
             return [(_a, inspect.Parameter.empty) for _a in self.help[name].arguments] if name in self.help else None
         return [(_p.name, _p.default) for _p in _all if _p.kind is not _p.VAR_POSITIONAL]
 
@@ -182,8 +186,8 @@ class Assistant:
             _all += _own
         elif not _p.line[:len(_p.line) - len(_p.prefix)].strip():
             _all += [(_w, self.help[_w].line if _w in self.help else f"{_w}(‹›)", self.help[_w].text if _w in self.help else "", self._more(_w)) for _w in self.words]
-            _all += [(_n, _n + ("(‹›)" if _w.startswith("(") else ""), _w, "") for _n, _w in self.made(text)]
-            _all += [("# %%" if _w == "part" else _w, _l, _t, "") for _w, (_l, _t) in PYTHON.items()]
+            return _begin, self._near(_all + [(_n, _n + ("(‹›)" if _w.startswith("(") else ""), _w, "") for _n, _w in self.made(text)]
+                                      + [("# %%" if _w == "part" else _w, _l, _t, "") for _w, (_l, _t) in PYTHON.items()], _word, () if _p.prefix in self.words else self.meant(_word))
         else:
             _all += _own + [(_n, _n, self.scene.tell(_n), "") for _n in self.names] + [(_n, _n, "", "") for _n in ("range", "sin", "cos", "sqrt", "pi", "np", "len", "enumerate")]
         return _begin, self._near(_all, _word)
@@ -224,12 +228,20 @@ class Assistant:
     def _more(self, word):
         return re.sub("[‹›]", "", self.help[word].line) if word in self.help else ""
 
+    def meant(self, word):
+        """The words of the script that a word of anyone's own may mean: "wall", "바람"."""
+        _w = word.lower()
+        if len(_w) < (2 if _w.isascii() else 1):
+            return []
+        return [_n for _n in self.words if any(_t.startswith(_w) for _t in re.split(r"[\s,.:;()/·]+", (self.also.get(_n, "") + " " + (self.help[_n].text if _n in self.help else "")).lower()))]
+
     @staticmethod
-    def _near(all, word):
-        """What begins so, then what has it within; not what is written already."""
+    def _near(all, word, meant=()):
+        """What begins so, then what has it within, then what is meant by it; not what is written already."""
         _first = [_o for _o in all if _o[0].lower().startswith(word)]
         _then = [_o for _o in all if word and word in _o[0].lower() and _o not in _first]
-        _all = list(dict.fromkeys(_first + _then))
+        _of = {_o[0]: _o for _o in all}
+        _all = list(dict.fromkeys(_first + _then + [_of[_m] for _m in meant if _m in _of]))
         return [] if len(_all) == 1 and _all[0][1] == word else _all[:60]
 
     # ── what is said under it ──

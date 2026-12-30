@@ -188,8 +188,10 @@ public:
     void actions(std::vector<ActionButton> all);        // over the picture; on_event("action", id, 0)
     void arrange(std::string layout);                   // as layout() gave it; what it does not name stays
     std::string layout() const;                         // where the panes are and how large; by the window's thread
+    void palette(std::vector<float> colors);            // of the field, r g b of 9 places from low to high; none: those of the theme
+    void look(bool dark, std::string face, std::string script_face);        // of all windows; a face that is empty: what this system has
     void letters(bool words, double size);               // names under the glyphs; how large the script is written, in points
-    void ask(std::string kind, std::string title, std::string start);       // "save" or "folder": on_event(kind, path, 0)
+    void ask(std::string kind, std::string title, std::string start);       // "save" or "folder": on_event(kind, path, 0); "face" or "script face": (kind, its name, 0)
     void question(std::string id, std::string text, std::string detail, std::vector<std::string> answers);      // on_event("answer", id, which)
 
     // of its script, which has files (Editor)

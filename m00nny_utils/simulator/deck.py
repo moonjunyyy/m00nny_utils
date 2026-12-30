@@ -9,6 +9,7 @@ x is across, y is up, z (where there is one) is away from the eye. What is writt
 Python. A program makes its own Deck: WORDS names its methods that a script may call, NAMES what else it knows.
 """
 import dataclasses
+import functools
 import itertools
 import math
 import os
@@ -20,6 +21,7 @@ from ..util.words import say
 from . import vectors
 from .action import Action
 from .help import Help
+from .look import rest
 from .modules import Library, text_of
 from .sweep import Sweep, Wanted, through
 from .parts import living
@@ -164,15 +166,19 @@ def shifted(what, dx, dy=None):
 
 class Deck:
     """text: the script. After it has run: sizes {"x": (from, to), ..}, regions, in the order they were written."""
-    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place", "sweep", "measure")
+    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place", "sweep", "measure", "view")
     NAMES = {}
     PLAIN = None                                # the material of what is given none; None: one has to be given
+    ALSO = {"size": "box domain width height area 크기 영역 계산 상자 폭 높이", "region": "rectangle block wall slab obstacle electrode rect 사각형 네모 벽 장애물 판 전극 기둥 물체",
+            "circle": "ball disc hole round cylinder 원 공 구멍 동그라미 원기둥", "polygon": "triangle wing shape points airfoil 다각형 삼각형 날개 모양 꼭짓점", "cylinder": "post pillar rod 원기둥 기둥 막대 3차원",
+            "drawing": "picture image svg bitmap import logo 그림 이미지 도면 불러오기 비트맵", "tilt": "rotate turn angle 회전 돌리기 기울이기 각도", "place": "import include module file 불러오기 모듈 파일 넣기",
+            "sweep": "parameter scan vary graph 변수 훑기 바꿔가며 그래프", "measure": "plot graph output probe value 재기 측정 그래프 값 결과", "view": "color colour palette plot show display theme 색 색상 보기 그림 화면 표시 눈금"}
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
     def __init__(self, text="", folder=".", known=(), values=None):
         """values: {name of a sweep: which of its values it has this time}."""
         self.text, self.folder, self.known, self.values = text, folder, known, dict(values or {})
-        self.sizes, self.regions, self.settings, self.actions, self.sweeps, self.wanted = {}, [], {}, [], [], []
+        self.sizes, self.regions, self.settings, self.actions, self.sweeps, self.wanted, self.look = {}, [], {}, [], [], [], {}
         _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", "shifted": shifted, **self.NAMES,
                   **{_w: getattr(self, _w) for _w in self.WORDS}}
         self.library = Library(folder, {**_names, "size": self._size_of_a_part})
@@ -304,6 +310,16 @@ class Deck:
             self.wanted += [Wanted(_w, None, unit) for _w in what]
         else:
             raise DeckError(say('as in: measure("charge") or measure("tip", lambda s: s.field(3, 10), unit="V/µm")', '이렇게 씁니다: measure("charge") 또는 measure("끝", lambda s: s.field(3, 10), unit="V/µm")'))
+
+    def view(self, show=None, **more):
+        """What the picture shows, and how: the settings of the results by their names (look.py)."""
+        self.look |= ({} if show is None else {"show": show}) | more
+        self.look_line = sys._getframe(1).f_lineno - 1
+
+    @functools.cached_property
+    def rest(self):
+        """What is reckoned depends on this alone, and not on what view(..) says or how the script is laid out."""
+        return rest(self.text)
 
     def at_values(self, values):
         """The same script with other values of its sweeps."""

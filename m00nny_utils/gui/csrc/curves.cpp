@@ -1,4 +1,5 @@
 #include "curves.h"
+#include "theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +10,7 @@ namespace m00nny::gui {
 
 namespace {
 
-constexpr Color COLORS[] = {{0.12f, 0.31f, 0.47f}, {0.55f, 0.18f, 0.02f}, {0.20f, 0.45f, 0.20f}};
+constexpr Color COLORS[2][3] = {{{0.12f, 0.31f, 0.47f}, {0.55f, 0.18f, 0.02f}, {0.20f, 0.45f, 0.20f}}, {{0.47f, 0.72f, 0.95f}, {0.98f, 0.62f, 0.38f}, {0.55f, 0.83f, 0.52f}}};      // on light, on dark
 constexpr float ON = 6.0f, OFF = 3.0f;   // of a dashed line, in pixels
 
 // Each piece of a line is a box around it; what a pixel gets is how far it is from the piece.
@@ -64,7 +65,7 @@ void main() {
 
 // ── Plot ─────────────────────────────────────────────────────────────────
 
-Color Plot::color(std::size_t index) { return COLORS[index % std::size(COLORS)]; }
+Color Plot::color(std::size_t index) { return COLORS[theme().dark][index % std::size(COLORS[0])]; }
 
 bool Plot::measure()
 {

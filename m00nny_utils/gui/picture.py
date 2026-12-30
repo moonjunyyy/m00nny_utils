@@ -4,12 +4,12 @@ import numpy as np
 from .native import native
 
 
-def render_field(values, width, height, magnitude=False, scale=None, phase=0.0):
+def render_field(values, width, height, magnitude=False, scale=None, phase=0.0, colors=()):
     """uint8 (height, width, 3), the top row first, of a real or complex field whose first row is the lowest.
 
     One phase of the oscillation, or with `magnitude` the size. NaN is drawn as solid. scale: the value that takes the
-    end of the palette; None: nearly the largest."""
-    _pixels = native.render_field(_plain(values), width, height, magnitude, scale or 0.0, phase)
+    end of the palette; None: nearly the largest. colors: r, g, b of nine, from low to high; none: the usual ones."""
+    _pixels = native.render_field(_plain(values), width, height, magnitude, scale or 0.0, phase, np.ascontiguousarray(colors, np.float64) if len(colors) else None)
     return np.frombuffer(_pixels, np.uint8).reshape(height, width, 4)[..., :3]
 
 

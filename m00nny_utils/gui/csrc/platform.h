@@ -4,6 +4,8 @@
 #ifdef LIBM00NNY_GTK
 #include <gtk/gtk.h>
 
+#include <string>
+
 namespace m00nny::gui {
 
 /* What differs from one system to another. */
@@ -18,6 +20,13 @@ bool has_file_dialogs();
 
 /* The letter that is on the key, where the keyboard is set to Korean: a shortcut is the same key in both. Other keys as they are. */
 guint latin(guint key, guint code = 0);
+
+/* How a face is written in CSS: the one that is wanted, before the best of those that this system has. GTK's own choice outside Linux is whatever its
+   font library calls "Sans", which is wide and set unevenly there. */
+std::string face_of(const std::string& wanted, bool script);
+
+/* Letters lie where they belong, not on whole pixels: what GTK does for coarse screens makes the gaps between them uneven on fine ones. After gtk_init. */
+void even_letters();
 
 /* Ctrl, or Command on a Mac. */
 inline bool commands(GdkModifierType held) { return held & (GDK_CONTROL_MASK | GDK_META_MASK); }

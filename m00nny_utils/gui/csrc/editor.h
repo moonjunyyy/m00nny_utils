@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "vim.h"
 #include "window.h"
 
 namespace m00nny::gui {
@@ -53,6 +54,7 @@ public:
     void say(const std::map<std::string, std::string>& texts);
     void side(bool on);
     bool act(const std::string& what);                  // undo, redo, cut, copy, paste, all, comment, find, copy_line, fold, unfold
+    void dye();                                         // the colours of the theme
     void dispose();                                     // before its window goes
 
 private:
@@ -67,7 +69,8 @@ private:
     };
     GtkWidget *root = nullptr, *text_view = nullptr, *scroll = nullptr, *tabs = nullptr, *gutter = nullptr, *hint_label = nullptr, *wrong_label = nullptr, *side_box = nullptr;
     GtkWidget *file_list = nullptr, *part_list = nullptr, *popover = nullptr, *offers = nullptr, *detail = nullptr;
-    GtkWidget *find_bar = nullptr, *find_entry = nullptr, *put_entry = nullptr, *find_count = nullptr;
+    GtkWidget *find_bar = nullptr, *find_entry = nullptr, *put_entry = nullptr, *find_count = nullptr, *mode_label = nullptr;
+    Vim vim;
     std::map<std::string, GtkWidget*> named;            // labels and buttons whose words the owner gives
     std::map<std::string, std::string> texts;
     std::map<std::string, Document> documents;
@@ -88,6 +91,7 @@ private:
     GtkWidget* build_find();
     void build_offers();
     void draw_tabs();
+    static void dye(GtkTextBuffer* b);
     void draw_gutter(cairo_t* cr, int width);
     void fill(GtkWidget* list, const std::vector<Part>& all, bool switches);
     gboolean key(guint key, GdkModifierType held);

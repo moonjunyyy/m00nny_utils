@@ -7,9 +7,11 @@ not there yet is added. So the form and the script are the same thing twice. Wha
 A program says what its branches are (Simulator.tree) and what the arguments of its words are (Simulator.fields).
 """
 import ast
+import re
 from typing import Any, Callable, NamedTuple
 
 from ..util.words import say
+from . import look as looks
 from .edit import Editor
 from .parts import living
 
@@ -227,15 +229,24 @@ class Model:
             if _p is None or _fit is not None and _name not in _fit:
                 continue
             _v = getattr(self.window.settings, _name)
+            if _name == "most" and not _v:
+                _all.append(("=most", _p.label, "number", "", say("found", "자동"), "", _p.help or "", [], []))
+                continue
             _all.append(("=" + _name, _p.label, "choice" if _p.choices is not None else "switch" if _p.type is bool else "number", ("1" if _v else "0") if _p.type is bool else str(_v), "", _p.unit or "", _p.help or "",
                          [str(_c) for _c in _p.choices or ()], [str(_c) for _c in _p.names or ()] if _p.choices is not None else []))
         if _b.told is not None and _n.depth == 0:
             _all += [("", _label, "said", _value, "", _unit, "", [], []) for _label, _value, _unit in _b.told(_scene)]
         if _n.depth == 0 and not _n.word and _b.words and not _b.fixed:
             _all += [("+" + _w, say("Add: ", "추가: ") + self.sim.WORD_NAMES.get(_w, _w), "button", "", "", "", "", [], []) for _w in _b.words]
+        if _b.name == "help" and _n.depth == 0 and self.window.desk.help is not None:           # each word, to be put there
+            _help = self.window.desk.help.help
+            _said = say("A click puts it into the script, to be changed there or here. In the script, type what you want and what does it is offered.", "누르면 스크립트에 들어갑니다. 스크립트에서 하고 싶은 것을 적어도 맞는 말이 나옵니다.")
+            _all += [("+" + _w, f"{_w}\n{_help[_w].text}", "button", "", "", "", re.sub("[‹›]", "", _help[_w].line), [], []) for _w in self.window.desk.help.words if _w in _help and _w != "size"] + [("", _b.text, "prose", "", "", "", "", [], [])]
+        else:
+            _said = _b.text if _n.depth == 0 and _b.text else None
         _of = self.sim.Scene.HELP.get(_n.word)
         self.window.form(_n.title if _n.depth == 0 or not _n.word else f"{self.sim.WORD_NAMES.get(_n.word, _n.word)}  {_n.title}" if self.sim.WORD_NAMES.get(_n.word, _n.word) not in _n.title else _n.title,
-                         _b.text if _n.depth == 0 and _b.text else _of.text if _of else "", _all)
+                         _said or (_of.text if _of else ""), _all)
 
     # ── what the user does ──
 
@@ -254,7 +265,8 @@ class Model:
                 self._place(_name[1:])
             elif _name.startswith("="):
                 _p = self.window._infos[_name[1:]]
-                self.window.set(_p.name, _values[0] == "1" if _p.type is bool else next(_c for _c in _p.choices if str(_c) == _values[0]) if _p.choices is not None else _p.type(_values[0]), tell=True)
+                self.window.kept |= {_p.name} & self.sim.LOOKS         # what is set here goes into the script
+                self.window.set(_p.name, _values[0] == "1" if _p.type is bool else next(_c for _c in _p.choices if str(_c) == _values[0]) if _p.choices is not None else _p.type(_values[0] or _p.default), tell=True)
                 self.form()
             else:
                 self._do(lambda: self.write(_name, _values))
@@ -315,6 +327,12 @@ class Model:
                 return self.held(self._where(_n.call))
 
     # ── the script after it ──
+
+    def look(self, name, value, usual, first):
+        """The new text with a setting of the results in its view(..), or None (look.py)."""
+        if not self._read():
+            return None
+        return looks.written(self.editor, name, value, usual, first)
 
     @staticmethod
     def _expression(text):

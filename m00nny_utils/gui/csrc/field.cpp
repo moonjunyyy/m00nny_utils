@@ -1,4 +1,5 @@
 #include "field.h"
+#include "theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,20 +9,22 @@ namespace m00nny::gui {
 
 namespace {
 
-constexpr int PALETTE_SIZE = 5;
-// low .. high, sRGB: the first about a neutral middle for a signed value, the second from light to dark for a size
-constexpr float DIVERGING[PALETTE_SIZE][3] =
-    {{0.02f, 0.19f, 0.38f}, {0.26f, 0.58f, 0.76f}, {0.97f, 0.97f, 0.97f}, {0.84f, 0.38f, 0.30f}, {0.40f, 0.00f, 0.12f}};
-constexpr float SEQUENTIAL[PALETTE_SIZE][3] =
-    {{0.99f, 0.98f, 0.94f}, {0.99f, 0.80f, 0.54f}, {0.93f, 0.45f, 0.32f}, {0.60f, 0.16f, 0.42f}, {0.17f, 0.05f, 0.27f}};
-constexpr float SOLID[3] = {0.25f, 0.25f, 0.27f}, BACKGROUND[3] = {1.0f, 1.0f, 1.0f};
+constexpr int KNOTS = 5, PALETTE_SIZE = FieldView::COLORS;
+// low .. high, sRGB: the first about a neutral middle for a signed value, the second for a size, from what is behind it to what stands out; the second pair on dark
+constexpr float DIVERGING[2][KNOTS][3] =
+    {{{0.02f, 0.19f, 0.38f}, {0.26f, 0.58f, 0.76f}, {0.97f, 0.97f, 0.97f}, {0.84f, 0.38f, 0.30f}, {0.40f, 0.00f, 0.12f}},
+     {{0.62f, 0.82f, 1.00f}, {0.18f, 0.47f, 0.70f}, {0.11f, 0.11f, 0.12f}, {0.72f, 0.28f, 0.20f}, {1.00f, 0.74f, 0.66f}}};
+constexpr float SEQUENTIAL[2][KNOTS][3] =
+    {{{0.99f, 0.98f, 0.94f}, {0.99f, 0.80f, 0.54f}, {0.93f, 0.45f, 0.32f}, {0.60f, 0.16f, 0.42f}, {0.17f, 0.05f, 0.27f}},
+     {{0.09f, 0.08f, 0.13f}, {0.42f, 0.13f, 0.40f}, {0.84f, 0.34f, 0.32f}, {0.99f, 0.73f, 0.45f}, {0.99f, 0.97f, 0.88f}}};
+constexpr float SOLID[2][3] = {{0.25f, 0.25f, 0.27f}, {0.45f, 0.46f, 0.50f}}, BACKGROUND[2][3] = {{1.0f, 1.0f, 1.0f}, {0.11f, 0.11f, 0.12f}};
 
 const char* const FRAGMENT = R"(
 in vec2 uv;
 out vec4 color;
 uniform sampler2D field;
 uniform vec2 box_low, box_high;
-uniform vec3 palette[5];
+uniform vec3 palette[9];
 uniform vec3 solid, background;
 uniform float scale, phase;
 uniform int magnitude;
@@ -37,8 +40,8 @@ void main() {
     vec3 v = mix(mix(at(i), at(i + ivec2(1, 0)), f.x), mix(at(i + ivec2(0, 1)), at(i + ivec2(1, 1)), f.x), f.y);
     vec2 z = v.xy / max(v.z, 1e-6);
     float s = magnitude != 0 ? length(z) / scale : 0.5 + 0.5 * (z.x * cos(phase) + z.y * sin(phase)) / scale;
-    s = clamp(s, 0.0, 1.0) * 4.0;
-    int k = min(int(s), 3);
+    s = clamp(s, 0.0, 1.0) * 8.0;
+    int k = min(int(s), 7);
     vec3 shade = mix(palette[k], palette[k + 1], s - float(k));
     color = vec4(mix(solid, shade, smoothstep(0.35, 0.65, v.z)), 1.0);
 }
@@ -98,7 +101,8 @@ void FieldView::draw(int width, int height, float phase)
             gl::TexParameteri(gl::TEXTURE_2D, wrap, gl::CLAMP_TO_EDGE);
         stale = image != nullptr;
     }
-    gl::ClearColor(BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], 1.0f);
+    const bool dark = theme().dark;
+    gl::ClearColor(BACKGROUND[dark][0], BACKGROUND[dark][1], BACKGROUND[dark][2], 1.0f);
     gl::Clear(gl::COLOR_BUFFER_BIT);
     if (!image || width <= 0 || height <= 0) return;
     if (stale)
@@ -119,9 +123,11 @@ void FieldView::draw(int width, int height, float phase)
     program->texture("field", 0, texture);
     program->set("box_low", low, 2);
     program->set("box_high", high, 2);
-    program->set("palette", magnitude ? SEQUENTIAL[0] : DIVERGING[0], 3, PALETTE_SIZE);
-    program->set("solid", SOLID, 3);
-    program->set("background", BACKGROUND, 3);
+    float palette[PALETTE_SIZE][3];
+    for (int k = 0; k < PALETTE_SIZE; k++) { const std::array<float, 3> one = shade(static_cast<float>(k) / (PALETTE_SIZE - 1)); std::copy(one.begin(), one.end(), palette[k]); }
+    program->set("palette", palette[0], 3, PALETTE_SIZE);
+    program->set("solid", SOLID[dark], 3);
+    program->set("background", BACKGROUND[dark], 3);
     program->set("scale", end());
     program->set("phase", phase);
     program->set("magnitude", static_cast<int>(magnitude));
@@ -147,11 +153,13 @@ std::array<float, 4> FieldView::place(int width, int height) const
     return {(1 - w) / 2, (1 - h) / 2, (1 + w) / 2, (1 + h) / 2};
 }
 
-std::array<float, 3> FieldView::shade(bool magnitude, float share)
+std::array<float, 3> FieldView::shade(float share) const
 {
-    const auto& palette = magnitude ? SEQUENTIAL : DIVERGING;
-    const float s = std::clamp(share, 0.0f, 1.0f) * (PALETTE_SIZE - 1);
-    const int k = std::min(static_cast<int>(s), PALETTE_SIZE - 2);
+    const bool own = colors.size() == 3 * PALETTE_SIZE;
+    const float (*palette)[3] = own ? reinterpret_cast<const float (*)[3]>(colors.data()) : (magnitude ? SEQUENTIAL : DIVERGING)[theme().dark];
+    const int last = (own ? PALETTE_SIZE : KNOTS) - 1;
+    const float s = std::clamp(share, 0.0f, 1.0f) * last;
+    const int k = std::min(static_cast<int>(s), last - 1);
     std::array<float, 3> color;
     for (int c = 0; c < 3; c++) color[c] = palette[k][c] + (palette[k + 1][c] - palette[k][c]) * (s - k);
     return color;

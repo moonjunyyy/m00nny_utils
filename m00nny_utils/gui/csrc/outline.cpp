@@ -246,10 +246,26 @@ void Outline::form(const std::string& title, const std::string& said, const std:
         const Setting& s = one.setting;
         const int line = static_cast<int>(i);
         if (s.kind == "section") { GtkWidget* made = label_of(s.label, "heading"); gtk_widget_set_margin_top(made, i ? 10 : 0); gtk_grid_attach(GTK_GRID(grid), made, 0, line, 3, 1); continue; }
+        if (s.kind == "prose")                  // to be read, as wide as the form
+        {
+            GtkWidget* made = label_of(s.label, "dim-label");
+            gtk_label_set_wrap(GTK_LABEL(made), TRUE), gtk_label_set_max_width_chars(GTK_LABEL(made), 40), gtk_widget_set_margin_top(made, 10);
+            gtk_grid_attach(GTK_GRID(grid), made, 0, line, 3, 1);
+            continue;
+        }
         if (s.kind == "button")
         {
             GtkWidget* made = gtk_button_new_with_label(s.label.c_str());
-            gtk_widget_set_halign(made, GTK_ALIGN_START);
+            if (const std::size_t end = s.label.find('\n'); end != std::string::npos)        // a word, and under it what it does: one of a list
+            {
+                GtkWidget* said = gtk_button_get_child(GTK_BUTTON(made));
+                char* marked = g_markup_printf_escaped("<b>%s</b>\n<small>%s</small>", s.label.substr(0, end).c_str(), s.label.substr(end + 1).c_str());
+                gtk_label_set_markup(GTK_LABEL(said), marked);
+                g_free(marked);
+                gtk_label_set_wrap(GTK_LABEL(said), TRUE), gtk_label_set_max_width_chars(GTK_LABEL(said), 40), gtk_label_set_xalign(GTK_LABEL(said), 0);
+                gtk_widget_add_css_class(made, "flat"), gtk_widget_set_hexpand(made, TRUE);
+            }
+            else gtk_widget_set_halign(made, GTK_ALIGN_START);
             if (!s.help.empty()) gtk_widget_set_tooltip_text(made, s.help.c_str());
             g_object_set_data_full(G_OBJECT(made), "name", g_strdup(s.name.c_str()), g_free);
             g_signal_connect(made, "clicked", G_CALLBACK(+[](GtkButton* b, Outline* self) { if (self->told) self->told("field", static_cast<const char*>(g_object_get_data(G_OBJECT(b), "name"))); }), this);
@@ -311,8 +327,8 @@ Log::Log()
     gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE), gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(view), FALSE), gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
     gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 8), gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 6);
     GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
-    gtk_text_buffer_create_tag(buffer, "wrong", "foreground", "#b3261e", nullptr);
-    gtk_text_buffer_create_tag(buffer, "time", "foreground", "#7a7f87", nullptr);
+    gtk_text_buffer_create_tag(buffer, "wrong", "foreground", "#d0483f", nullptr);
+    gtk_text_buffer_create_tag(buffer, "time", "foreground", "#858b94", nullptr);
     widget = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(widget), view);
     gtk_widget_set_vexpand(widget, TRUE);

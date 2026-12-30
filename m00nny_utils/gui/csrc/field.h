@@ -25,7 +25,9 @@ struct FieldImage
 class FieldView
 {
 public:
+    static constexpr int COLORS = 9;
     bool magnitude = false;
+    std::vector<float> colors;      // of the palette, r g b each from low to high; none: those of the theme
     float scale = 0.0f;             // 0: the image's own
 
     void set(std::shared_ptr<const FieldImage> image);
@@ -33,7 +35,7 @@ public:
     float end() const { return scale > 0 ? scale : image ? image->scale : 1.0f; }   // the value at the end of the palette
     // the part of a width x height view the field takes: left, top, right, bottom in shares of it
     std::array<float, 4> place(int width, int height) const;
-    static std::array<float, 3> shade(bool magnitude, float share);                 // of the palette, 0 .. 1
+    std::array<float, 3> shade(float share) const;                                  // of the palette, 0 .. 1
     // the value where a share of the way across and up is: its size, or with `magnitude` false its real part; NaN where it is solid
     float value(double across, double up) const;
     bool shown() const { return image != nullptr; }

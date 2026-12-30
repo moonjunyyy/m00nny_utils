@@ -1,6 +1,8 @@
 #include "platform.h"
 
 #ifdef LIBM00NNY_GTK
+#include <string>
+#include <vector>
 #include <dlfcn.h>
 #include <glib/gstdio.h>
 
@@ -129,6 +131,34 @@ guint latin(guint key, guint code)
 #endif
     (void)code;
     return key;
+}
+
+std::string face_of(const std::string& wanted, bool script)
+{
+#ifdef __APPLE__
+    static const std::vector<const char*> TEXT = {"Pretendard", "Inter", "SF Pro Text", "SF Pro", "Helvetica Neue"}, CODE = {"JetBrains Mono", "SF Mono", "Menlo", "Monaco"};
+#else
+    static const std::vector<const char*> TEXT = {"Pretendard", "Inter", "Adwaita Sans", "Cantarell", "Noto Sans", "Noto Sans KR", "Noto Sans CJK KR"},
+                                          CODE = {"JetBrains Mono", "Adwaita Mono", "Cascadia Code", "Fira Code", "Noto Sans Mono", "DejaVu Sans Mono"};
+#endif
+    PangoFontMap* map = pango_cairo_font_map_get_default();
+    std::string all;
+    const auto add = [&](const std::string& name) { all += (all.empty() ? "\"" : ", \"") + name + "\""; };
+    if (!wanted.empty() && wanted.find_first_of("\"\\;{}") == wanted.npos) add(wanted);
+    for (const char* one : script ? CODE : TEXT) if (pango_font_map_get_family(map, one)) { add(one); break; }
+#ifdef __APPLE__
+    add("Apple SD Gothic Neo");
+#endif
+    return all + (all.empty() ? "" : ", ") + (script ? "monospace" : "sans-serif");
+}
+
+void even_letters()
+{
+    GtkSettings* all = gtk_settings_get_default();
+    g_object_set(all, "gtk-hint-font-metrics", FALSE, nullptr);
+#ifdef __APPLE__
+    g_object_set(all, "gtk-xft-hinting", 0, "gtk-xft-antialias", 1, nullptr);
+#endif
 }
 
 } // namespace m00nny::gui

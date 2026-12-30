@@ -35,8 +35,10 @@ from . import files, glyphs
 from .modules import text_of
 from .scene import Scene
 from .sweep import collect
+from . import look as looks
 from .action import label
 from .desk import PANES, PLACES, Desk
+from .look import colors, most  # noqa: F401
 from .hand import KEYS, Hand
 from .model import Model
 from .tracers import Tracers
@@ -379,7 +381,7 @@ class Simulator:
         _view, _scale = self.view(state, settings)
         _picture = self.picture(state, settings, self.fineness(settings)[-1])
         _tall, _across = np.shape(_picture)
-        _drawn = render_field(_picture, round(pixels * min(1, _across / _tall)), round(pixels * min(1, _tall / _across)), _view.size, _scale)
+        _drawn = render_field(_picture, round(pixels * min(1, _across / _tall)), round(pixels * min(1, _tall / _across)), _view.size, getattr(settings, "most", 0.0) or _scale, colors=looks.palette(getattr(settings, "colors", "auto")))
         _lines = self.outlines(state, settings)
         save_png(path, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(state, settings)))
         return _view
@@ -412,6 +414,10 @@ class Simulator:
 
     # ── what it does not need to say again ──
 
+    def lacking(self, settings, scene):
+        """(the word that the script has to have for what is looked at, what to say, an example that has it) or None."""
+        return None
+
     def read(self, text):
         """The text of a scene as it is written now, of one that may be from an earlier version."""
         return text
@@ -428,6 +434,12 @@ class Simulator:
         _own = {"example", "scene", "tool", *self.LOOKS}
         _infos = {_p.name: _p for _p in describe(settings) if not _p.button and _p.name not in _own}
         _scene = self.Scene(_text, _folder, {_n: _p.type for _n, _p in _infos.items()}, **({"values": values} if values and hasattr(self.Scene, "sweep") else {}))
+        if getattr(_scene, "look", None):
+            try:
+                _scene.look = looks.checked(_scene.look, settings, self.LOOKS)
+            except ValueError as _error:
+                raise _scene._told(str(_error), None, _scene.look_line + 1) from None
+            settings = dataclasses.replace(settings, **_scene.look)
         return dataclasses.replace(settings, **{_n: _infos[_n].check(_v) for _n, _v in _scene.settings.items()}), _scene
 
     def main(self, argv=None):
@@ -489,7 +501,7 @@ class _Program:
         self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0, 0.0, 1.0)
         self.hand = Hand(self) if _sim.SCRIPT and hasattr(_sim.Scene, "things") else None
         self.model = Model(self) if _sim.TREE else None
-        self._noted, self._remarks = None, []
+        self._noted, self._remarks, self.kept = None, [], set()
         self.desk = Desk(self)
         self._shown_actions, self.values, self._swept, self._sweep_of, self._graph = None, {}, None, None, None
         _back = self.desk.begin()
@@ -532,13 +544,39 @@ class _Program:
             for _k in _sim.VIEWS:
                 self.tick(f"show:{_k}", _k == _s.show)
         if _names <= _sim.LOOKS:
-            return self.submit("look", self.look)
+            if "show" in _names and getattr(_s, "most", 0.0) and "most" not in _names:         # of another quantity
+                self.set("most", 0.0)
+                _names.add("most")
+            _first, self.kept = _names & self.kept, set()
+            self.looked(_first, True)
+            self.looked(_names - _first)
+            self.submit("look", self.look)
+            return self._lacking() if "show" in _names else None
         _text = _s.scene
         for _name in _names - _sim.LOOKS if not _sim.SCRIPT else ():       # the line that names a setting says what the slider says
             _text = re.sub(rf"(?m)^(\s*{_name}\s+)(?!.*\b(?:at|where|outside|points|from)\b)\S+", lambda _m: _m[1] + str(getattr(_s, _name)), _text)     # noqa: B023
         if _text != _s.scene:
             self._put(_text)
         self.go(bool(_names & _sim.FRESH), _names)
+
+    def looked(self, names, first=False):
+        """What was set in the window is written into view(..) of the script, where it says that; first: also where it does not yet."""
+        if self.model is None or not hasattr(self.scene, "look"):
+            return
+        for _name in sorted(names - {"tool"}, key=lambda _n: _n != "show"):
+            if self.desk.files[self.desk.main].text != self.settings.scene:
+                return                          # something is being written there
+            _text = self.model.look(_name, getattr(self.settings, _name), self._infos[_name].default, first)
+            if _text is not None:
+                self.write(_text)
+
+    def _lacking(self):
+        _is = None if self.scene is None else self.simulator.lacking(self.settings, self.scene)
+        if _is is not None:
+            _word, _said, _example = _is
+            self.lack = _word, _example
+            self.question("lack", _said, say(f"The script says nothing of it yet. {_word}(..) does.", f"아직 스크립트에 없습니다. {_word}(..) 로 적습니다."),
+                          [say(f"Add {_word}(..)", f"{_word}(..) 넣기"), say("Open the example: ", "예제 열기: ") + self.simulator.EXAMPLES[_example].name, say("Not now", "나중에")])
 
     def take(self, text, fresh=False):
         """The text of the main file counts now."""
@@ -577,12 +615,24 @@ class _Program:
             for _line, _is in self._remarks:
                 if (_line, _is) not in _said:   # what goes on being so is not said again
                     self.note(_line, _is)
-        self._graph_of(_before)
+        _was = getattr(_before, "look", {})
+        for _name, _value in getattr(_scene, "look", {}).items():
+            if (_name not in _was or _was[_name] != _value) and getattr(self.settings, _name) != _value:
+                self.set(_name, _value)
+        for _name in set(_was) - set(getattr(_scene, "look", {})):
+            self.set(_name, self._infos[_name].default)
+        if "show" in _was or "show" in getattr(_scene, "look", {}):
+            for _k in _sim.VIEWS:
+                self.tick(f"show:{_k}", _k == self.settings.show)
+        if "graph" not in getattr(_scene, "look", {}):
+            self._graph_of(_before)
         if self.hand is not None and self.hand.thing() is None:
             self.hand.hold(None)
         self._arrange()
         if self.model is not None:
             self.model.refresh()
+        if not fresh and self.state is not None and hasattr(_scene, "look") and _before is not None and _before.text != _scene.text and _before.rest == _scene.rest and not _scene.library.used:
+            return self.submit("look", self.look)           # what is reckoned is the same
         self.go(fresh or _before is None or self.begins(_before) != self.begins(_scene))
 
     def _put(self, text):
@@ -612,7 +662,7 @@ class _Program:
         if not getattr(_scene, "sweeps", ()):
             self._sweep_of = self._swept = None
             return self.submit("sweep", lambda: None)
-        _of = (_scene.text, tuple((_p, text_of(_p)) for _p in _scene.library.used), tuple(getattr(_settings, _n) for _n in self._infos if _n not in self.simulator.LOOKS and _n not in ("scene", "example")))
+        _of = (getattr(_scene, "rest", _scene.text), tuple((_p, text_of(_p)) for _p in _scene.library.used), tuple(getattr(_settings, _n) for _n in self._infos if _n not in self.simulator.LOOKS and _n not in ("scene", "example")))
         if _of == self._sweep_of:
             return
         self._sweep_of, self._swept = _of, None
@@ -687,6 +737,13 @@ class _Program:
             return True
         if self.model is not None and self.scene is not None and kind in ("node", "add", "remove", "field"):
             return self.model.event(kind, name)
+        if kind == "answer" and name == "lack":
+            _word, _example = self.lack
+            if number == 0:
+                self.model._place(_word)
+            elif number == 1:
+                self.desk.menu("example:" + _example)
+            return True
         if kind == "action":
             return self.act_on(name)
         if kind in ("picture", "table"):
@@ -880,7 +937,8 @@ class _Program:
             self.span(*self._seen, True, *_sim.unit(_state, _settings))
             self.magnitude(_view.size)
             self.turning(_sim.TURN if np.iscomplexobj(_p) and not _view.size and getattr(_settings, "moving", True) else 0)
-            self.scale(_scale or 0.0)
+            self.palette(looks.palette(getattr(_settings, "colors", "auto")))
+            self.scale(getattr(_settings, "most", 0.0) or _scale or 0.0)
             self.field(_p)
             if self.cancelled():
                 return

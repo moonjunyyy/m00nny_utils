@@ -691,6 +691,30 @@ Window_arrange
     return with(self, [&](Window& w) { w.arrange(a0); });
 }
 
+static std::vector<float> palette_of(PyObject* colors)
+{
+    const std::vector<double> all = colors && colors != Py_None ? numbers_of(colors) : std::vector<double>();
+    if (!all.empty() && all.size() != 3 * FieldView::COLORS) throw std::invalid_argument("a palette is r, g, b of 9 colours");
+    return {all.begin(), all.end()};
+}
+
+PyObject*
+Window_palette
+(WindowObject *self, PyObject *colors)
+{
+    return with(self, [&](Window& w) { w.palette(palette_of(colors)); });
+}
+
+PyObject*
+Window_look
+(WindowObject *self, PyObject *args)
+{
+    int a0;
+    const char *a1, *a2;
+    if (!PyArg_ParseTuple(args, "pss", &a0, &a1, &a2)) return NULL;
+    return with(self, [&](Window& w) { w.look(a0 != 0, a1, a2); });
+}
+
 PyObject*
 Window_letters
 (WindowObject *self, PyObject *args)
@@ -998,19 +1022,20 @@ PyObject*
 Gui_render_field
 (PyObject *, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"values", "width", "height", "magnitude", "scale", "phase", NULL};
-    PyObject *values;
+    static const char* names[] = {"values", "width", "height", "magnitude", "scale", "phase", "colors", NULL};
+    PyObject *values, *colors = NULL;
     int width, height, magnitude = 0;
     float scale = 0.0f, phase = 0.0f;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oii|pff", const_cast<char**>(names), &values, &width, &height, &magnitude, &scale, &phase)) return NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oii|pffO", const_cast<char**>(names), &values, &width, &height, &magnitude, &scale, &phase, &colors)) return NULL;
     return guarded(static_cast<PyObject*>(NULL), [&]
     {
         const std::shared_ptr<const FieldImage> image = image_of(values);
+        const std::vector<float> own = palette_of(colors);
         return picture(width, height, [&]
         {
             FieldView view;
             view.magnitude = magnitude != 0;
-            view.scale = scale;
+            view.scale = scale, view.colors = own;
             view.set(image);
             view.draw(width, height, phase);
             view.release();

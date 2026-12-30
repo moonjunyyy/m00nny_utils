@@ -13,6 +13,7 @@
 #include "outline.h"
 #include "editor.h"
 #include "platform.h"
+#include "theme.h"
 #include "worker.h"
 
 #ifdef LIBM00NNY_GTK
@@ -221,7 +222,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         for (const Stroke& stroke : all)
         {
             for (std::size_t i = 0; i + 1 < stroke.points.size(); i += 2) cairo_line_to(cr, stroke.points[i] * w, (1 - stroke.points[i + 1]) * h);
-            if (stroke.color) cairo_set_source_rgb(cr, (*stroke.color)[0], (*stroke.color)[1], (*stroke.color)[2]);
+            const double lift = theme().dark ? 0.35 : 0;        // a colour that was chosen for light ground
+            if (stroke.color) cairo_set_source_rgb(cr, (*stroke.color)[0] + lift * (1 - (*stroke.color)[0]), (*stroke.color)[1] + lift * (1 - (*stroke.color)[1]), (*stroke.color)[2] + lift * (1 - (*stroke.color)[2]));
             else gdk_cairo_set_source_rgba(cr, &ink);
             cairo_set_line_width(cr, stroke.width);
             if (stroke.fill) cairo_fill(cr);
@@ -657,6 +659,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         if (!field_view.shown()) return;
         const auto [left, top, right, bottom] = field_box();
         const double wide = right - left, tall = bottom - top;
+        const std::array<double, 3> plate = theme().plate(), ink = theme().ink();
         const auto x_of = [&](double x) { return left + (x - span.x0) / (span.x1 - span.x0) * wide; };
         const auto y_of = [&](double y) { return bottom - (y - span.y0) / (span.y1 - span.y0) * tall; };
         const auto put = [&](const std::string& text, double x, double y, double lean)     // on a light plate; lean: 0 left, 1 right of x
@@ -664,10 +667,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             const Layout layout = layout_of(field_text, text);
             const auto [w, h] = size_of(layout);
             x = std::clamp(x - lean * w, left + 5, std::max(left + 5, right - w - 5));
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.82);
+            cairo_set_source_rgba(cr, plate[0], plate[1], plate[2], 0.82);
             cairo_rectangle(cr, x - 4, y - 1, w + 8, h + 2);
             cairo_fill(cr);
-            cairo_set_source_rgb(cr, 0.12, 0.12, 0.13);
+            cairo_set_source_rgb(cr, ink[0], ink[1], ink[2]);
             cairo_move_to(cr, x, y);
             pango_cairo_show_layout(cr, layout.get());
             return std::pair<double, double>(x + w, h);
@@ -688,8 +691,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             }
             const double shade = static_cast<double>(dark) / DARKS;
             cairo_set_line_width(cr, halo ? 3.0 : 1.3);
-            if (halo) cairo_set_source_rgba(cr, 1, 1, 1, 0.55 * shade);
-            else cairo_set_source_rgba(cr, 0.05, 0.05, 0.08, shade);
+            if (halo) cairo_set_source_rgba(cr, plate[0], plate[1], plate[2], 0.55 * shade);
+            else cairo_set_source_rgba(cr, ink[0], ink[1], ink[2], theme().dark ? 0.75 * shade : shade);
             cairo_stroke(cr);
         }
         cairo_restore(cr);
@@ -701,14 +704,14 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             for (const double t : Plot::ticks(span.x0 * span.per, span.x1 * span.per, 6))
             {
                 const double x = std::floor(x_of(t / span.per)) + 0.5;
-                cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
+                cairo_set_source_rgba(cr, ink[0], ink[1], ink[2], 0.7);
                 cairo_move_to(cr, x, bottom), cairo_line_to(cr, x, bottom - 6), cairo_stroke(cr);
                 if (t > span.x0 * span.per) put(number_text(t), x, bottom - line - 9, 0.5);
             }
             for (const double t : Plot::ticks(span.y0 * span.per, span.y1 * span.per, 6))
             {
                 const double y = std::floor(y_of(t / span.per)) + 0.5;
-                cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
+                cairo_set_source_rgba(cr, ink[0], ink[1], ink[2], 0.7);
                 cairo_move_to(cr, left, y), cairo_line_to(cr, left + 6, y), cairo_stroke(cr);
                 if (t > span.y0 * span.per && y - line / 2 > top + (legend.title.empty() ? 0 : 2.5 * line)) put(number_text(t), left + 12, y - line / 2, 0);
             }
@@ -721,12 +724,12 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         put(legend.title + (legend.unit.empty() ? "" : "  (" + legend.unit + ")"), left + 8, top + 7, 0);
         // the bar, at the upper right: its colours from low to high, the numbers beside, the words after them
         const double length = std::min(170.0, 0.4 * tall), thick = 14, x = right - 12 - thick, y = top + 12;
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.82);
+        cairo_set_source_rgba(cr, plate[0], plate[1], plate[2], 0.82);
         cairo_rectangle(cr, x - 4, y - 4, thick + 8, length + 8);
         cairo_fill(cr);
         for (int i = 0; i < static_cast<int>(length); i++)
         {
-            const std::array<float, 3> color = FieldView::shade(field_view.magnitude, 1 - static_cast<float>(i) / static_cast<float>(length));
+            const std::array<float, 3> color = field_view.shade(1 - static_cast<float>(i) / static_cast<float>(length));
             cairo_set_source_rgb(cr, color[0], color[1], color[2]);
             cairo_rectangle(cr, x, y + i, thick, 1.5);
             cairo_fill(cr);
@@ -1163,7 +1166,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     {
         char size[32];
         std::snprintf(size, sizeof size, "%.1fpt", letters);
-        const std::string css = "button.m00nny-tile { padding: 3px 1px; } .m00nny-tools button, .m00nny-hand button { padding: 3px 5px; min-height: 0; }"
+        std::string css = "button.m00nny-tile { padding: 3px 1px; } .m00nny-tools button, .m00nny-hand button { padding: 3px 5px; min-height: 0; }"
             " .m00nny-tools { padding: 3px 8px; } .m00nny-hand flowboxchild { padding: 1px; } .m00nny-small { padding: 1px 6px; min-height: 0; min-width: 0; }"
             " .m00nny-tab { border-bottom: 2px solid transparent; } .m00nny-here { border-bottom-color: #2a5da8; } .m00nny-here button { font-weight: bold; }"
             " .m00nny-side { padding: 4px; } .m00nny-side row { padding: 1px 2px; } .m00nny-find { padding: 4px; } .m00nny-hint { padding: 3px 8px; font-size: 9.5pt; } .m00nny-wrong { color: #b3261e; }"
@@ -1172,7 +1175,11 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             " .m00nny-grip { padding: 1px 8px; background-color: alpha(#2a5da8, 0.16); color: alpha(currentColor, 0.55); } .m00nny-corner { padding: 0 3px; font-size: 8pt; color: alpha(currentColor, 0.5); }"
             " .m00nny-to-left { box-shadow: inset 90px 0 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-right { box-shadow: inset -90px 0 0 -10px alpha(#2a5da8, 0.35); }"
             " .m00nny-to-above { box-shadow: inset 0 80px 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-below { box-shadow: inset 0 -80px 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-behind { box-shadow: inset 0 0 0 6px alpha(#2a5da8, 0.55); }"
-            " .m00nny-book > header > tabs { min-height: 6px; } .m00nny-book > header > tabs > tab { padding: 3px 12px; } textview.m00nny-script { font-size: " + std::string(size) + "; }";
+            " .m00nny-book > header > tabs { min-height: 6px; } .m00nny-book > header > tabs > tab { padding: 3px 12px; } .m00nny-mode { padding: 2px 8px; font-weight: bold; color: #2a5da8; }"
+            " window, popover { font-family: " + face_of(theme().face, false) + "; } .m00nny-mode, .monospace, textview.m00nny-script { font-family: " + face_of(theme().script_face, true) + "; } textview.m00nny-script { font-size: " + std::string(size) + "; }";
+        if (theme().dark)                       // the same blue, as it reads on dark
+            for (const auto& [from, to] : {std::pair<std::string, std::string>{"#2a5da8", "#7ab0f5"}, {"#b3261e", "#f28b82"}})
+                for (std::size_t p = css.find(from); p != css.npos; p = css.find(from, p + to.size())) css.replace(p, from.size(), to);
         gtk_css_provider_load_from_data(style, css.c_str(), -1);            // load_from_string is of GTK 4.12
     }
 
@@ -1252,8 +1259,50 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         restyle();
     }
 
+    // the theme is another
+    void dress()
+    {
+#if GTK_CHECK_VERSION(4, 20, 0)
+        g_object_set(gtk_settings_get_default(), "gtk-interface-color-scheme", theme().dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT, nullptr);
+#else
+        g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", static_cast<gboolean>(theme().dark), nullptr);
+#endif
+        restyle();
+        if (script) script->dye();
+        redraw_field(), redraw_plot();
+        const std::function<void(GtkWidget*)> all = [&](GtkWidget* one) { gtk_widget_queue_draw(one); for (GtkWidget* c = gtk_widget_get_first_child(one); c; c = gtk_widget_get_next_sibling(c)) all(c); };
+        all(window);
+    }
+
+    void ask_face(const std::string& kind, const std::string& title, const std::string& start)
+    {
+        struct Asked { std::shared_ptr<State> state; std::string kind; };
+        GtkFontDialog* dialog = gtk_font_dialog_new();
+        gtk_font_dialog_set_title(dialog, title.c_str());
+        if (kind == "script face")              // letters of one width alone
+            gtk_font_dialog_set_filter(dialog, GTK_FILTER(gtk_custom_filter_new([](gpointer item, gpointer) -> gboolean
+            {
+                PangoFontFamily* of = PANGO_IS_FONT_FACE(item) ? pango_font_face_get_family(PANGO_FONT_FACE(item)) : PANGO_IS_FONT_FAMILY(item) ? PANGO_FONT_FAMILY(item) : nullptr;
+                return !of || pango_font_family_is_monospace(of);
+            }, nullptr, nullptr)));
+        PangoFontFamily* now = nullptr;
+        if (!start.empty()) now = pango_font_map_get_family(pango_context_get_font_map(gtk_widget_get_pango_context(window)), start.c_str());
+        gtk_font_dialog_choose_family(dialog, GTK_WINDOW(window), now, nullptr, [](GObject* source, GAsyncResult* result, gpointer data)
+        {
+            const std::unique_ptr<Asked> asked(static_cast<Asked*>(data));
+            PangoFontFamily* chosen = gtk_font_dialog_choose_family_finish(GTK_FONT_DIALOG(source), result, nullptr);
+            if (!chosen) return;
+            const std::string name = pango_font_family_get_name(chosen);
+            g_object_unref(chosen);
+            State& s = *asked->state;
+            if (s.owner && s.owner->on_event) s.guard([&] { s.owner->on_event(asked->kind, name, 0); });
+        }, new Asked{shared_from_this(), kind});
+        g_object_unref(dialog);
+    }
+
     void ask_path(const std::string& kind, const std::string& title, const std::string& start)
     {
+        if (kind == "face" || kind == "script face") return ask_face(kind, title, start);
         if (!has_file_dialogs()) return ask_typed(title, start, [kind](State& s, const std::string& path)
             { if (s.owner && s.owner->on_event) s.guard([&] { s.owner->on_event(kind, path, 0); }); });
         struct Asked { std::shared_ptr<State> state; std::string kind; };
@@ -1311,6 +1360,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     void build()
     {
         style = gtk_css_provider_new();
+        even_letters();
         restyle();
         gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         window = gtk_window_new();
@@ -1598,6 +1648,13 @@ void Window::letters(bool words, double size)
     state->post([=](State& s) { s.look(words, size); });
 }
 
+void Window::palette(std::vector<float> colors) { state->post([colors = std::move(colors)](State& s) { s.field_view.colors = colors; s.redraw_field(); }); }
+
+void Window::look(bool dark, std::string face, std::string script_face)
+{
+    state->post([=](State& s) { theme().dark = dark, theme().face = face, theme().script_face = script_face; s.dress(); });
+}
+
 void Window::ask(std::string kind, std::string title, std::string start)
 {
     state->post([=](State& s) { s.ask_path(kind, title, start); });
@@ -1759,6 +1816,8 @@ void Window::actions(std::vector<ActionButton>) {}
 void Window::arrange(std::string) {}
 std::string Window::layout() const { return {}; }
 void Window::letters(bool, double) {}
+void Window::palette(std::vector<float>) {}
+void Window::look(bool, std::string, std::string) {}
 void Window::ask(std::string, std::string, std::string) {}
 void Window::question(std::string, std::string, std::string, std::vector<std::string>) {}
 void Window::open(std::string, std::string, std::string) {}

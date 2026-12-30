@@ -79,6 +79,8 @@ PyObject* Window_shown      (WindowObject *self, PyObject *none);
 PyObject* Window_read       (WindowObject *self, PyObject *key);
 PyObject* Window_get_status  (WindowObject *self, void *closure);
 PyObject* Window_get_trouble (WindowObject *self, void *closure);
+PyObject* Window_palette    (WindowObject *self, PyObject *colors);
+PyObject* Window_look       (WindowObject *self, PyObject *args);
 PyObject* Gui_render_field   (PyObject *module, PyObject *args, PyObject *kwds);
 PyObject* Gui_render_curves  (PyObject *module, PyObject *args, PyObject *kwds);
 
@@ -117,6 +119,8 @@ static PyMethodDef Window_methods[] =
     {"tools",     (PyCFunction)Window_tools,      METH_VARARGS, "The buttons over everything: (id, label, help, strokes) each, or None: a gap."},
     {"actions",   (PyCFunction)Window_actions,    METH_VARARGS, "Buttons over the picture for what can be moved: (id, label, on) each."},
     {"arrange",   (PyCFunction)Window_arrange,    METH_VARARGS, "Puts the panes where layout() said they were."},
+    {"palette",   (PyCFunction)Window_palette,    METH_O,       "The colours of the field, r g b of 9 places from low to high; none: those of the theme."},
+    {"dress",     (PyCFunction)Window_look,       METH_VARARGS, "(dark, face, face of the script) of all windows."},
     {"letters",    (PyCFunction)Window_letters,       METH_VARARGS, "(names under the glyphs, points of the script's letters)."},
     {"ask",       (PyCFunction)Window_ask,        METH_VARARGS, "('save' or 'folder', title, where to begin): on_event hears of the path."},
     {"question",  (PyCFunction)Window_question,   METH_VARARGS, "(id, text, detail, answers): on_event('answer', id, which); the last is that of who closes it."},
