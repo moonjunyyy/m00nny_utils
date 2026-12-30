@@ -34,6 +34,8 @@ endif()
 if (GTK_FOUND)
     target_compile_definitions(_gui PRIVATE LIBM00NNY_GTK)
     target_link_libraries(_gui PRIVATE PkgConfig::GTK)
+    pkg_get_variable(GTK_PREFIX gtk4 prefix)
+    target_compile_definitions(_gui PRIVATE "M00NNY_GTK_PREFIX=\"${GTK_PREFIX}\"")
     # a GTK outside the system's folders (Homebrew, conda) is found again when the library is loaded
     set_target_properties(_gui PROPERTIES BUILD_RPATH "${GTK_LIBRARY_DIRS}")
 endif()

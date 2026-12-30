@@ -4,13 +4,13 @@ import math
 
 import numpy as np
 
-from ..util.words import say
+from ..util.words import keys, say
 from .edit import Editor, handles, seen
 
 NEAR, SNAP = 0.016, 0.009                       # of the wider side of the picture: how near a handle is to be hit; how near an edge draws
 KEPT = 200                                      # texts to go back to
-KEYS = say("drag: move · handles: size, points, turn · Shift: straight, 15° · Alt: no snapping · arrows · Ctrl+D copy · Delete · Ctrl+Z",
-           "끌기: 이동 · 손잡이: 크기, 점, 돌리기 · Shift: 곧게, 15° · Alt: 붙지 않게 · 화살표 · Ctrl+D 복제 · Delete · Ctrl+Z")
+KEYS = keys(say("drag: move · handles: size, points, turn · Shift: straight, 15° · Alt: no snapping · arrows · Ctrl+D copy · Delete · Ctrl+Z",
+           "끌기: 이동 · 손잡이: 크기, 점, 돌리기 · Shift: 곧게, 15° · Alt: 붙지 않게 · 화살표 · Ctrl+D 복제 · Delete · Ctrl+Z"))
 
 
 class Hand:
@@ -59,6 +59,8 @@ class Hand:
         self.held = None if thing is None else (thing.name, [_r for _r in self.scene.things() if _r.name == thing.name].index(thing))
         if mark:
             self.window.mark("scene", *((-1, -1) if thing is None or thing.where is None else (thing.where[0] - 1, thing.where[2] - 1)))
+        if thing is not None and self.window.model is not None:
+            self.window.model.held(thing.where)
         self.draw()
 
     def at(self, x, y):

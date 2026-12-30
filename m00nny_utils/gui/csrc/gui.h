@@ -65,6 +65,9 @@ PyObject* Window_problems   (WindowObject *self, PyObject *args);
 PyObject* Window_offer      (WindowObject *self, PyObject *args);
 PyObject* Window_hint       (WindowObject *self, PyObject *args);
 PyObject* Window_words      (WindowObject *self, PyObject *args);
+PyObject* Window_tree        (WindowObject *self, PyObject *args);
+PyObject* Window_form        (WindowObject *self, PyObject *args);
+PyObject* Window_log         (WindowObject *self, PyObject *args);
 PyObject* Window_parts      (WindowObject *self, PyObject *args);
 PyObject* Window_files      (WindowObject *self, PyObject *args);
 PyObject* Window_side       (WindowObject *self, PyObject *args);
@@ -126,6 +129,9 @@ static PyMethodDef Window_methods[] =
     {"offer",     (PyCFunction)Window_offer,      METH_VARARGS, "(from, [(label, insert, what, detail), ..]): what may stand where the cursor is."},
     {"hint",      (PyCFunction)Window_hint,       METH_VARARGS, "(markup, what is wrong): under the script."},
     {"words",     (PyCFunction)Window_words,      METH_VARARGS, "Words of the script that are coloured."},
+    {"tree",      (PyCFunction)Window_tree,       METH_VARARGS, "([(id, title, note, depth, wrong, [(what, name), ..]), ..], chosen): what the simulation is made of."},
+    {"form",      (PyCFunction)Window_form,       METH_VARARGS, "(title, text, [(name, label, kind, value, usual, unit, help, choices, words), ..]): the settings of what is chosen."},
+    {"log",       (PyCFunction)Window_log,        METH_VARARGS, "(line, wrong): one more line of the log."},
     {"parts",     (PyCFunction)Window_parts,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},
     {"files",     (PyCFunction)Window_files,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},
     {"side",      (PyCFunction)Window_side,       METH_VARARGS, "Whether the lists beside the script are seen."},

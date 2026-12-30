@@ -1,6 +1,7 @@
 """What the user of a program reads, in Korean where the system speaks it, else in English. M00NNY_LANG=ko or en decides otherwise."""
 import locale
 import os
+import sys
 
 
 def _korean():
@@ -15,3 +16,8 @@ KOREAN = _korean()
 
 def say(english, korean):
     return korean if KOREAN else english
+
+
+def keys(text):
+    """Shortcuts as the keyboard of this system has them: "Ctrl+S" is Command there on a Mac, and Ctrl+Space, which macOS keeps for itself, is Option+Esc."""
+    return text.replace("Ctrl+Space", "⌥Esc").replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘").replace("Alt+", "⌥") if sys.platform == "darwin" else text

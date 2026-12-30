@@ -30,14 +30,15 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..util.params import add_arguments, describe, from_namespace, param  # noqa: F401
-from ..util.words import say
+from ..util.words import keys, say
 from . import files, glyphs
 from .modules import text_of
 from .scene import Scene
 from .sweep import collect
 from .action import label
-from .desk import PANES, Desk
+from .desk import PANES, PLACES, Desk
 from .hand import KEYS, Hand
+from .model import Model
 from .tracers import Tracers
 
 NOTHING = np.zeros((0, 5))
@@ -102,11 +103,11 @@ def save():
 
 def script():
     """In place of scene(), for a program whose Scene reads a script (SCRIPT = True)."""
-    return param("", lines=True, names=[say("Run  (Ctrl+Enter)", "실행  (Ctrl+Enter)")], label=say("Script", "스크립트"), group="script", help="What stands there and what is put on, as code: a file, or the text itself")
+    return param("", lines=True, names=[keys(say("Run  (Ctrl+Enter)", "실행  (Ctrl+Enter)"))], label=say("Script", "스크립트"), group="script", help="What stands there and what is put on, as code: a file, or the text itself")
 
 
 def scene():
-    return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene, as a text", "장면 글"), group="scene",
+    return param("", lines=True, names=[keys(say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)"))], label=say("Scene, as a text", "장면 글"), group="scene",
                  help="What stands there and how it is: a file, or the text itself (see the readme)")
 
 
@@ -130,6 +131,7 @@ class Simulator:
     RESET = frozenset()                         # that an example begins with as they were at first, where it does not name them
     UNTRACED = frozenset()                      # that `trace` does not depend on
     SCRIPT = ""                                 # how a file of it ends, where the scene is a script: no setting is a line of it
+    TREE = False                                # in place of the panel: what the script is made of, as a tree with the settings of what is chosen (model.py)
     PANEL = 0                                   # how wide the steps are at first; 0: as usual
     TURN = 0.0                                  # seconds of a turn of the phase, of complex pictures
     SIZE = (1260, 960)
@@ -144,6 +146,50 @@ class Simulator:
     def trace(self, settings, scene, cancelled):
         """Curves that come beside the picture and take longer: yields [(x, y, name), ..], each time all of them. None: curves() has them."""
         return None
+
+    # ── the tree (model.py), where TREE is ──
+
+    WORD_NAMES = {}                             # word -> what it is called
+    NAMED, KEYED, NEEDED = frozenset(), frozenset(), frozenset()        # words whose first argument is a name; whose first is written with its name; that a script cannot be without
+
+    def tree(self, scene):
+        """[Branch] in the order in which a simulation is set up."""
+        return []
+
+    def fields(self, word, scene):
+        """[Field] of a word: its arguments."""
+        return []
+
+    def positions(self, word, call):
+        """The names of its arguments in their order; call: of the script, or None."""
+        import inspect
+        return [_n for _n in inspect.signature(getattr(self.Scene, word)).parameters][1:]
+
+    def needs(self, word, scene):
+        """{argument: source} of what a call has to have when it is added for the sake of another argument."""
+        return {}
+
+    def fresh(self, word, scene, name):
+        """The line that puts a new one there."""
+        return re.sub("[‹›]", "", self.Scene.HELP[word].line)
+
+    def unit_of(self, unit, scene):
+        """How a unit of a field is called."""
+        return unit
+
+    def part_of_fixed(self, word, call):
+        """Whether a call of one of the fixed (such as a side of the box) is of a part of it, so that there may be several."""
+        return False
+
+    def part_title(self, title, editor, call):
+        return title
+
+    def side_note(self, scene, first):
+        return ""
+
+    def remarks(self, settings, scene):
+        """[(a sentence, whether it is a warning)] for the log when a script is taken."""
+        return []
 
     # ── what a sweep of the script draws (sweep.py), where the scene is a deck and `graph` has the choice "sweep" ──
 
@@ -438,10 +484,12 @@ class _Program:
         if settings.example == "own" and not settings.scene and _sim.FIRST:
             settings = dataclasses.replace(settings, example=_sim.FIRST)
         super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1],
-                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=max(_sim.PANEL + 100, 440), desk=True, panes=PANES)
+                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=340 if _sim.TREE else max(_sim.PANEL + 100, 440), desk=True, panes=PANES + PLACES, outline=_sim.TREE)
         self.state, self.paused, self.scene = None, False, None
-        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0)
+        self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0, 0.0, 1.0)
         self.hand = Hand(self) if _sim.SCRIPT and hasattr(_sim.Scene, "things") else None
+        self.model = Model(self) if _sim.TREE else None
+        self._noted, self._remarks = None, []
         self.desk = Desk(self)
         self._shown_actions, self.values, self._swept, self._sweep_of, self._graph = None, {}, None, None, None
         _back = self.desk.begin()
@@ -457,7 +505,10 @@ class _Program:
             self.changed(["example"])
 
     def group_of(self, info):
-        return "hidden" if info.name in ("example", "file", "save") else "tools" if info.name == "tool" else super().group_of(info)
+        if info.name in ("example", "file", "save"):
+            return "hidden"
+        _group = "tools" if info.name == "tool" else super().group_of(info)
+        return "hidden" if self.simulator.TREE and _group not in ("tools", "bar") and not info.lines else _group       # there the form of the tree has it
 
     def run(self):
         super().run()
@@ -475,6 +526,8 @@ class _Program:
         if "scene" in _names:
             return self.write(_s.scene)
         self._arrange()
+        if self.model is not None:
+            self.model.form()
         if "show" in _names:
             for _k in _sim.VIEWS:
                 self.tick(f"show:{_k}", _k == _s.show)
@@ -505,6 +558,7 @@ class _Program:
             self._wrong = str(_error)           # it goes on as it was, and this stays in sight
             self.desk.wrong(self._wrong, getattr(_error, "at", None))
             self.desk.told()
+            self.note(self._wrong, True)
             return self.status(self._wrong)
         self._wrong = ""
         if self.desk.help:
@@ -518,10 +572,17 @@ class _Program:
                 fresh |= _name in _sim.FRESH
                 self.set(_name, getattr(_settings, _name))
         self.scene = _scene
+        if _sim.TREE and (_before is None or _before.text != _scene.text):
+            _said, self._remarks = self._remarks, _sim.remarks(_settings, _scene)
+            for _line, _is in self._remarks:
+                if (_line, _is) not in _said:   # what goes on being so is not said again
+                    self.note(_line, _is)
         self._graph_of(_before)
         if self.hand is not None and self.hand.thing() is None:
             self.hand.hold(None)
         self._arrange()
+        if self.model is not None:
+            self.model.refresh()
         self.go(fresh or _before is None or self.begins(_before) != self.begins(_scene))
 
     def _put(self, text):
@@ -621,7 +682,11 @@ class _Program:
         if kind == "cursor":
             if self.hand is not None and name in (self.desk.main, "scene"):
                 self.hand.line(number)
+                if self.model is not None:
+                    self.model.line(number)
             return True
+        if self.model is not None and self.scene is not None and kind in ("node", "add", "remove", "field"):
+            return self.model.event(kind, name)
         if kind == "action":
             return self.act_on(name)
         if kind in ("picture", "table"):
@@ -769,6 +834,7 @@ class _Program:
             work()
         except self.simulator.ERRORS as _error:
             if not self.cancelled():
+                self.note(str(_error), True)
                 self.status(str(_error))
 
     def _play(self, settings, scene, fresh):
@@ -782,6 +848,14 @@ class _Program:
                 time.sleep(0.05)
             if self.cancelled():
                 return
+        if self.state is not None:
+            self.note(say("Done. ", "끝. ") + self.simulator.report(self.state, settings))
+
+    def note(self, line, wrong=False):
+        """A line of the log; the same one is not said twice in a row."""
+        if self.model is not None and line and line != self._noted:
+            self._noted = line
+            self.log(line, wrong)
 
     def _trace(self, settings, scene):
         for _curves in self.simulator.trace(settings, scene, self.cancelled):

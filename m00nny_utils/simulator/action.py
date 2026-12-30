@@ -23,11 +23,11 @@ class Action(NamedTuple):
 class Motion:
     """One action as it goes: share is how far it is on its way, 0 .. 1. A second push sends it back from where it is."""
 
-    def __init__(self, action, unit=1.0):
-        """unit: how much of the time of the program is 1 of the action's."""
+    def __init__(self, action, unit=1.0, length="µm"):
+        """unit: how much of the time of the program is 1 of the action's; length: what its lengths are called."""
         self.action, self.over = action, max(action.over * unit, 1e-9)
         self.free = callable(action.turn) or callable(action.move)      # it goes on for as long as it is on
-        self.unit, self.on = unit, False
+        self.unit, self.length, self.on = unit, length, False
         self._from, self._since = 0.0, None     # the share it had when it was pushed, and when that was
         self._ran, self._begun = 0.0, None
         self.asked = False                      # by a button: taken at the next step, by the thread that reckons
@@ -85,10 +85,10 @@ class Motion:
         _b, _c = self.pose(time - _h), self.pose(time + _h)
         return tuple((_y - _x) / (2 * _h) for _x, _y in zip(_b, _c)) if self.moving(time) else (0.0, 0.0, 0.0)
 
-    def said(self, time, unit="µm"):
+    def said(self, time):
         """Where it is now, in words."""
         _turn, _dx, _dy = self.pose(time)
-        return " ".join(_w for _w in (f"{_turn:+.1f}°" if self.action.turn is not None else "", f"({_dx:+.1f}, {_dy:+.1f}) {unit}" if self.action.move is not None else "") if _w)
+        return " ".join(_w for _w in (f"{_turn:+.1f}°" if self.action.turn is not None else "", f"({_dx:+.1f}, {_dy:+.1f}) {self.length}" if self.action.move is not None else "") if _w)
 
 
 def label(action, motion=None, time=0.0):

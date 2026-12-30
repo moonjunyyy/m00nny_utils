@@ -112,7 +112,9 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 
 ## 창
 
-창은 판 넷(스크립트, 설정, 그림, 곡선)과 메뉴, 도구줄로 되어 있다. 판의 탭을 끌거나 오른쪽 단추로 눌러 왼쪽 · 오른쪽 · 아래로 옮기고, 따로 떼어 창으로 띄우고, 숨긴다. 배치, 열려 있던 파일, 저장하지 않은 글은 다음에 켤 때 그대로 돌아온다(`~/.config/m00nny`, 바꾸려면 `M00NNY_STATE`).
+창은 판(스크립트, 설정, 그림, 곡선, 프로그램에 따라 모델과 기록)과 메뉴, 도구줄로 되어 있다. 판의 제목을 끌어 다른 판의 가장자리에 놓으면 그쪽에 나란히 놓이고, 가운데에 놓으면 겹친다. 몇 번이든 나눌 수 있다. 제목 줄 끝의 ▣ 는 창 안의 작은 창(위의 줄을 끌어 옮기고 오른쪽 아래 모서리로 늘인다), ↗ 는 따로 뜬 창, × 는 감추기이고, 한 번 더 누르면 돌아온다. 오른쪽 단추나 보기 메뉴로도 옮긴다. 도구줄의 `처음 배치` 가 모두 되돌린다.
+
+**모델** 판이 있는 프로그램에서는 스크립트에 적힌 것이 트리로 나오고, 고른 것의 값을 **설정** 판의 칸에서 고치면 스크립트의 그 줄이 바뀐다. 배치, 열려 있던 파일, 저장하지 않은 글은 다음에 켤 때 그대로 돌아온다(`~/.config/m00nny`, 바꾸려면 `M00NNY_STATE`).
 
 ### 스크립트 쓰기
 
@@ -145,12 +147,13 @@ measure("끝 바로 위", lambda s: s.field(0.45, h + 0.1), unit="V/µm")     # 
 | `M00NNY_DEVICE` | `waves` 와 `blocks` 를 돌릴 곳: `cpu`, `opencl`, `cuda` |
 | `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
 | `M00NNY_STATE` | 창이 배치와 열린 파일을 적어 두는 폴더. 비우면 아무것도 적지 않는다 |
+| `M00NNY_PLAIN_DIALOGS=1` | GTK 의 파일 창 대신 경로를 적는 칸을 쓴다 |
 | `LIBM00NNY_SKIP_NATIVE=1` | torch 가 있어도 CUDA 라이브러리를 빌드하지 않는다(macOS, AMD, CPU) |
 | `LIBM00NNY_FORCE_REBUILD=1` | C++ 부분을 다시 빌드한다 |
 | `LIBM00NNY_LOG_LEVEL`, `LIBM00NNY_LOG_PATH` | 로그의 수준과 파일 |
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.8.0` 을 올린 뒤 `uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.8.1` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).
