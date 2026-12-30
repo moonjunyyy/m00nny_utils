@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "platform.h"
 
 #ifdef LIBM00NNY_GTK
 #include <algorithm>
@@ -674,7 +675,7 @@ void Editor::clear_fields()
 gboolean Editor::key(guint key, GdkModifierType held)
 {
     GtkTextBuffer* b = buffer();
-    const bool enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter, with = held & (GDK_CONTROL_MASK | GDK_META_MASK), alt = held & GDK_ALT_MASK;
+    const bool enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter, with = commands(held), alt = held & GDK_ALT_MASK;
     if (enter && with) { close_offers(); if (take) take(); return TRUE; }
     if (!offered.empty())
     {
@@ -684,12 +685,13 @@ gboolean Editor::key(guint key, GdkModifierType held)
         if (enter || key == GDK_KEY_Tab) return accept(), TRUE;
         if (key == GDK_KEY_Escape) return close_offers(), TRUE;
     }
+    if ((with && key == GDK_KEY_space) || (alt && key == GDK_KEY_Escape))           // the second one on a Mac, where the first is the system's
+        return tell && tell("ask", shown_key, [&] { const GtkTextIter c = cursor(b); return gtk_text_iter_get_offset(&c); }());
     if (key == GDK_KEY_Escape)
     {
         if (gtk_widget_get_visible(find_bar)) return act("find"), TRUE;
         return clear_fields(), FALSE;
     }
-    if (with && key == GDK_KEY_space) return tell && tell("ask", shown_key, [&] { const GtkTextIter c = cursor(b); return gtk_text_iter_get_offset(&c); }());
     if (with && (key == GDK_KEY_slash)) return act("comment");
     if (with && gdk_keyval_to_lower(key) == GDK_KEY_f) return act("find");
     if (with && gdk_keyval_to_lower(key) == GDK_KEY_d) return act("copy_line");
@@ -1100,7 +1102,7 @@ void Editor::build()
     for (const auto margin : {gtk_text_view_set_left_margin, gtk_text_view_set_right_margin, gtk_text_view_set_top_margin, gtk_text_view_set_bottom_margin}) margin(view, 6);
     GtkEventController* keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint k, guint, GdkModifierType held, Editor* self) -> gboolean { return self->key(k, held); }), this);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint k, guint code, GdkModifierType held, Editor* self) -> gboolean { return self->key(commands(held) ? latin(k, code) : k, held); }), this);
     gtk_widget_add_controller(text_view, keys);
     GtkEventController* focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "leave", G_CALLBACK(+[](GtkEventControllerFocus*, Editor* self) { self->close_offers(); }), this);

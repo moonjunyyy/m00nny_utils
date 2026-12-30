@@ -20,6 +20,7 @@ class Dock
 {
 public:
     std::function<void()> changed;                      // by the user
+    std::function<void(GtkWidget*)> opened;             // a window of its own for a pane
 
     Dock();
     void add(const std::string& name, const std::string& title, GtkWidget* pane, const std::string& home);
@@ -63,12 +64,15 @@ public:
     GtkWidget* bar = nullptr;
 
     void set(GtkWidget* window, const std::vector<MenuItem>& all);
+    void listen(GtkWidget* window);                     // the keys count in this window too
     void tick(const std::string& id, bool on);
     void dispose();
 
 private:
     GSimpleActionGroup* group = nullptr;
-    GtkEventController* keys = nullptr;
+    struct Short { guint key; bool shift, alt, held, written; std::string id; };
+    std::vector<Short> shorts;
+    bool pressed(GtkWidget* window, guint key, guint code, GdkModifierType held);
     GtkWidget* window = nullptr;
     std::map<std::string, std::string> names;           // of an item, its action
     GMenu* menu_of(const std::vector<MenuItem>& all);

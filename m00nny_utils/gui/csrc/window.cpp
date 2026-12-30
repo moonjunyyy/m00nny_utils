@@ -10,6 +10,7 @@
 
 #include "desk.h"
 #include "editor.h"
+#include "platform.h"
 #include "worker.h"
 
 #ifdef LIBM00NNY_GTK
@@ -312,7 +313,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     {
         const char* name = gdk_keyval_name(gdk_keyval_to_lower(key));
         std::string all;
-        if (held & (GDK_CONTROL_MASK | GDK_META_MASK)) all += "ctrl+";
+        if (commands(held)) all += "ctrl+";
         if (held & GDK_SHIFT_MASK) all += "shift+";
         if (held & GDK_ALT_MASK) all += "alt+";
         return all + (name ? name : "");
@@ -763,10 +764,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_widget_add_controller(field_text, GTK_EVENT_CONTROLLER(drag));
         gtk_widget_set_focusable(field_text, TRUE);
         GtkEventController* keys = gtk_event_controller_key_new();
-        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType with, State* state) -> gboolean
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint code, GdkModifierType with, State* state) -> gboolean
         {
             bool taken = false;
-            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(key, with), 0); });
+            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(latin(key, code), with), 0); });
             return taken;
         }), this);
         gtk_widget_add_controller(field_text, keys);
@@ -787,8 +788,55 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         if (path && owner && owner->on_file) guard([&] { owner->on_file(path.get()); });
     }
 
+    // where GTK cannot open its own dialog: the path, written by hand
+    void ask_typed(const std::string& title, const std::string& start, std::function<void(State&, const std::string&)> then)
+    {
+        struct Asked { std::shared_ptr<State> state; std::function<void(State&, const std::string&)> then; GtkWidget *window, *entry; };
+        GtkWidget *made = gtk_window_new(), *entry = gtk_entry_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        gtk_window_set_title(GTK_WINDOW(made), title.c_str());
+        gtk_window_set_transient_for(GTK_WINDOW(made), GTK_WINDOW(window));
+        gtk_window_set_modal(GTK_WINDOW(made), TRUE);
+        gtk_window_set_default_size(GTK_WINDOW(made), 560, -1);
+        round(box, 12, 12);
+        gtk_editable_set_text(GTK_EDITABLE(entry), start.empty() ? (std::string(g_get_home_dir()) + "/").c_str() : start.c_str());
+        gtk_box_append(GTK_BOX(box), gtk_label_new(title.c_str()));
+        gtk_box_append(GTK_BOX(box), entry);
+        GtkWidget* go = gtk_button_new_with_label("OK");
+        gtk_widget_set_halign(go, GTK_ALIGN_END);
+        gtk_box_append(GTK_BOX(box), go);
+        gtk_window_set_child(GTK_WINDOW(made), box);
+        auto* asked = new Asked{shared_from_this(), std::move(then), made, entry};
+        g_object_set_data_full(G_OBJECT(made), "asked", asked, [](gpointer p) { delete static_cast<Asked*>(p); });
+        const auto taken = +[](GtkWidget*, Asked* a)
+        {
+            const std::string path = gtk_editable_get_text(GTK_EDITABLE(a->entry));
+            const std::shared_ptr<State> state = a->state;
+            const auto act = a->then;
+            gtk_window_destroy(GTK_WINDOW(a->window));
+            if (!path.empty() && state->window) act(*state, path);
+        };
+        g_signal_connect(entry, "activate", G_CALLBACK(taken), asked);
+        g_signal_connect(go, "clicked", G_CALLBACK(taken), asked);
+        GtkEventController* keys = gtk_event_controller_key_new();
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey* k, guint key, guint, GdkModifierType, gpointer) -> gboolean
+        {
+            if (key != GDK_KEY_Escape) return FALSE;
+            gtk_window_destroy(GTK_WINDOW(gtk_widget_get_root(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(k)))));
+            return TRUE;
+        }), nullptr);
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+        gtk_widget_add_controller(made, keys);
+        gtk_window_present(GTK_WINDOW(made));
+        gtk_widget_grab_focus(entry);
+    }
+
     void ask_file(const std::string& title)
     {
+        if (!has_file_dialogs()) return ask_typed(title, "", [](State& s, const std::string& path)
+        {
+            const std::unique_ptr<GFile, Unref> file(g_file_new_for_path(path.c_str()));
+            s.filed(file.get());
+        });
         GtkFileDialog* dialog = gtk_file_dialog_new();
         gtk_file_dialog_set_title(dialog, title.c_str());
         gtk_file_dialog_open(dialog, GTK_WINDOW(window), nullptr, [](GObject* source, GAsyncResult* result, gpointer data)
@@ -1031,6 +1079,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_box_append(GTK_BOX(row), controls);
         gtk_widget_add_css_class(row, "m00nny-tools");
         dock = std::make_unique<Dock>();
+        dock->opened = [this](GtkWidget* one) { menus.listen(one); };
+        menus.listen(window);
         GtkWidget *picture = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *looks = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *beside = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0), *hand = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         action_row = gtk_flow_box_new();
         gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(action_row), GTK_SELECTION_NONE);
@@ -1075,12 +1125,12 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_window_set_child(GTK_WINDOW(window), all);
         GtkEventController* keys = gtk_event_controller_key_new();          // what nothing else took
         gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_BUBBLE);
-        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType with, State* state) -> gboolean
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint code, GdkModifierType with, State* state) -> gboolean
         {
             GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(state->window));
             if (focus && (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT(focus) || GTK_IS_TEXT_VIEW(focus))) return FALSE;
             bool taken = false;
-            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(key, with), 1); });
+            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(latin(key, code), with), 1); });
             return taken;
         }), this);
         gtk_widget_add_controller(window, keys);
@@ -1182,6 +1232,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     void ask_path(const std::string& kind, const std::string& title, const std::string& start)
     {
+        if (!has_file_dialogs()) return ask_typed(title, start, [kind](State& s, const std::string& path)
+            { if (s.owner && s.owner->on_event) s.guard([&] { s.owner->on_event(kind, path, 0); }); });
         struct Asked { std::shared_ptr<State> state; std::string kind; };
         GtkFileDialog* dialog = gtk_file_dialog_new();
         gtk_file_dialog_set_title(dialog, title.c_str());
@@ -1345,6 +1397,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
 Window::Window(WindowOptions options) : state(std::make_shared<State>())
 {
+    find_schemas();
     if (!gtk_init_check()) throw std::runtime_error("there is no display to open a window on");
     std::setlocale(LC_NUMERIC, "C");        // GTK took the user's locale: numbers are written with a point all the same
     state->owner = this;

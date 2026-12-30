@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..util.params import add_arguments, describe, from_namespace, param  # noqa: F401
-from ..util.words import say
+from ..util.words import keys, say
 from . import files, glyphs
 from .modules import text_of
 from .scene import Scene
@@ -102,11 +102,11 @@ def save():
 
 def script():
     """In place of scene(), for a program whose Scene reads a script (SCRIPT = True)."""
-    return param("", lines=True, names=[say("Run  (Ctrl+Enter)", "실행  (Ctrl+Enter)")], label=say("Script", "스크립트"), group="script", help="What stands there and what is put on, as code: a file, or the text itself")
+    return param("", lines=True, names=[keys(say("Run  (Ctrl+Enter)", "실행  (Ctrl+Enter)"))], label=say("Script", "스크립트"), group="script", help="What stands there and what is put on, as code: a file, or the text itself")
 
 
 def scene():
-    return param("", lines=True, names=[say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)")], label=say("Scene, as a text", "장면 글"), group="scene",
+    return param("", lines=True, names=[keys(say("Apply  (Ctrl+Enter)", "적용  (Ctrl+Enter)"))], label=say("Scene, as a text", "장면 글"), group="scene",
                  help="What stands there and how it is: a file, or the text itself (see the readme)")
 
 

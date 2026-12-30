@@ -121,6 +121,23 @@ def test_the_window_keeps_what_is_open(tmp_path, folder):
     assert len(kept["files"]) == 3 and "curves=right" in kept["layout"]
 
 
+def test_a_dialog_for_files_opens_where_the_system_knows_nothing_of_gtk(tmp_path):
+    """A GTK outside the system's folders: GLib would end the program for want of a schema."""
+    code = ("from m00nny_utils.gui.window import Window\nimport dataclasses, threading, time\n"
+            "@dataclasses.dataclass\nclass S:\n    a: float = 1.0\n"
+            "w = Window(S(), 'dialog')\n"
+            "def go():\n    time.sleep(0.5); w.ask('save', 'Save', '/tmp/a.py'); w.ask_file('Open'); time.sleep(1.5); w.quit()\n"
+            "threading.Thread(target=go).start(); w.run(); print('still there')")
+    try:
+        with display() as number:
+            env = on(number) | {"XDG_CACHE_HOME": str(tmp_path)}
+            env.pop("XDG_DATA_DIRS", None)
+            done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    except NoDisplay as error:
+        pytest.skip(str(error))
+    assert done.returncode == 0 and "still there" in done.stdout, done.stderr
+
+
 def user(window, until):
     folder, turn = sys.argv[1:]
     desk, main = window.desk, os.path.join(folder, "main.py")

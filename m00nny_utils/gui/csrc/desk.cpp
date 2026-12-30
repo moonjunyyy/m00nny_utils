@@ -1,4 +1,5 @@
 #include "desk.h"
+#include "platform.h"
 
 #ifdef LIBM00NNY_GTK
 #include <algorithm>
@@ -63,6 +64,7 @@ GtkWidget* Dock::window_for(GtkWidget* one, int width, int height)
         while (gtk_notebook_get_n_pages(GTK_NOTEBOOK(held))) self->place(name_of(gtk_notebook_get_nth_page(GTK_NOTEBOOK(held), 0)), "home");
         return TRUE;                            // settle() takes it down
     }), this);
+    if (opened) opened(made);
     gtk_window_present(GTK_WINDOW(made));
     return made;
 }
@@ -245,7 +247,7 @@ void Dock::owner(GtkWindow* of, const std::map<std::string, std::string>& all) {
 void Dock::dispose()
 {
     if (later) g_source_remove(std::exchange(later, 0));
-    changed = nullptr;
+    changed = nullptr, opened = nullptr;
     for (GtkWidget* one : std::exchange(floats, {})) gtk_window_destroy(GTK_WINDOW(gtk_widget_get_root(one)));
     if (later) g_source_remove(std::exchange(later, 0));
     for (auto& [name, pane] : panes) g_object_unref(pane.widget);
@@ -283,13 +285,17 @@ GMenu* Menus::menu_of(const std::vector<MenuItem>& all)
         g_object_unref(made);
         GMenuItem* item = g_menu_item_new(one.label.c_str(), ("desk." + action).c_str());
         const bool written = !one.keys.empty() && one.keys[0] == '~';
-        const std::string keys = written ? one.keys.substr(1) : one.keys;
+        std::string keys = written ? one.keys.substr(1) : one.keys;
+        guint key = 0;
+        GdkModifierType with{};
+        if (!keys.empty() && gtk_accelerator_parse(keys.c_str(), &key, &with))
+            shorts.push_back({gdk_keyval_to_lower(key), (with & GDK_SHIFT_MASK) != 0, (with & GDK_ALT_MASK) != 0, commands(with), written, one.id});
+#ifdef __APPLE__
+        if (const std::size_t at = keys.find("<Control>"); at != std::string::npos) keys.replace(at, 9, "<Meta>");      // reads as Command
+#endif
         if (!keys.empty()) g_menu_item_set_attribute(item, "accel", "s", keys.c_str());
         g_menu_append_item(section, item);
         g_object_unref(item);
-        if (!keys.empty() && !written)
-            if (GtkShortcutTrigger* trigger = gtk_shortcut_trigger_parse_string(keys.c_str()))
-                gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(this->keys), gtk_shortcut_new(trigger, gtk_named_action_new(("desk." + action).c_str())));
     }
     g_menu_append_section(menu, nullptr, G_MENU_MODEL(section));
     g_object_unref(section);
@@ -299,10 +305,7 @@ GMenu* Menus::menu_of(const std::vector<MenuItem>& all)
 void Menus::set(GtkWidget* of, const std::vector<MenuItem>& all)
 {
     window = of;
-    if (keys) gtk_widget_remove_controller(window, keys);
-    keys = gtk_shortcut_controller_new();
-    gtk_shortcut_controller_set_scope(GTK_SHORTCUT_CONTROLLER(keys), GTK_SHORTCUT_SCOPE_GLOBAL);
-    names.clear();
+    names.clear(), shorts.clear();
     GSimpleActionGroup* before = std::exchange(group, g_simple_action_group_new());
     gtk_widget_insert_action_group(window, "desk", G_ACTION_GROUP(group));
     if (before) g_object_unref(before);
@@ -315,7 +318,33 @@ void Menus::set(GtkWidget* of, const std::vector<MenuItem>& all)
     }
     gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(bar), G_MENU_MODEL(top));
     g_object_unref(top);
-    gtk_widget_add_controller(window, keys);
+}
+
+/* Before anything in the window has them: a key is known by what is printed on it, whatever script the keyboard is set to, and Command is as
+   good as Ctrl. Those that GTK's own text knows ("written") are left to it unless the letter was another. */
+bool Menus::pressed(GtkWidget* at, guint pressed, guint code, GdkModifierType held)
+{
+    guint key = gdk_keyval_to_lower(latin(pressed, code));
+    if (key == GDK_KEY_equal || key == GDK_KEY_KP_Add) key = GDK_KEY_plus;          // the same key
+    if (key == GDK_KEY_KP_Subtract) key = GDK_KEY_minus;
+    const bool letter = key >= 'a' && key <= 'z';
+    for (const Short& one : shorts)
+    {
+        if (one.key != key || one.held != commands(held) || one.alt != ((held & GDK_ALT_MASK) != 0) || (letter && one.shift != ((held & GDK_SHIFT_MASK) != 0))) continue;
+        if (one.written && (key == gdk_keyval_to_lower(pressed) || !GTK_IS_TEXT_VIEW(gtk_window_get_focus(GTK_WINDOW(at))))) return false;
+        if (chosen) chosen(std::string(one.id));
+        return true;
+    }
+    return false;
+}
+
+void Menus::listen(GtkWidget* one)
+{
+    GtkEventController* keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey* k, guint key, guint code, GdkModifierType held, Menus* self) -> gboolean
+        { return self->pressed(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(k)), key, code, held); }), this);
+    gtk_widget_add_controller(one, keys);
 }
 
 void Menus::tick(const std::string& id, bool on)
@@ -330,7 +359,7 @@ void Menus::dispose()
 {
     chosen = nullptr;
     if (group) g_object_unref(std::exchange(group, nullptr));
-    keys = nullptr, window = nullptr, bar = nullptr;
+    window = nullptr, bar = nullptr, shorts.clear();
 }
 
 } // namespace m00nny::gui

@@ -3,6 +3,12 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.8.1
+
+- 고침: Homebrew, conda, Nix 의 GTK 에서 저장이나 열기를 누르면 `No GSettings schemas are installed on the system` 과 함께 프로그램이 끝나던 것. 불려 온 GTK 옆에서 설정 설명(schema)을 찾고, 컴파일되어 있지 않으면 `~/.cache/m00nny` (macOS 는 그 시스템의 캐시 폴더)에 만들어 쓴다. 그래도 없으면 경로를 적는 칸이 나온다.
+- 고침: 한글 자판에서 단축키와 action 의 키가 듣지 않던 것. 자판에 적힌 영문자로 읽는다. 떼어 낸 판의 창에서도 듣는다.
+- macOS: Command 를 Ctrl 처럼 쓰고, 메뉴와 안내에 ⌘ 로 적는다. 자동완성은 ⌥Esc 로도 부른다(Ctrl+Space 는 입력 소스 바꾸기와 겹친다).
+
 ## 1.8.0
 
 - `simulator.sweep`: 스크립트의 수 하나가 값을 바꿔 가며 계산되고(`h = sweep("높이", 2, 10, 9)`), 잰 값(`measure`)이 곡선 판에 그래프로 나온다. 두 번째 sweep 은 값마다 선 하나. 그래프를 누르면 그 값의 그림이 나온다. 프로그램은 `MEASURES`, `measures`, `probe` 로 잴 것을 내고 `graph` 설정에 `"sweep"` 을 둔다.

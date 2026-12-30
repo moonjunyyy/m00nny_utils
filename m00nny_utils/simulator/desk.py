@@ -8,7 +8,7 @@ import os
 import re
 import time
 
-from ..util.words import say
+from ..util.words import keys, say
 from . import glyphs, modules, parts
 from .action import label
 from .help import Assistant
@@ -63,7 +63,7 @@ class Desk:
         _w, _back = self.window, False
         _w.say([("files", say("Files", "파일")), ("parts", say("Parts", "조각")), ("new_file_tip", say("A new file", "새 파일")), ("new_part_tip", say("A new part at the cursor", "커서 자리에 새 조각")), ("find", say("Find", "찾기")),
                 ("put", say("Put in its place", "바꿀 말")), ("replace", say("Replace", "바꾸기")), ("replace_all", say("All", "모두"))])
-        _w.tools([(_n, _l, _h, _w.strokes(glyphs.command(_n))) if _n else None for _n, _l, _h in (
+        _w.tools([(_n, _l, keys(_h), _w.strokes(glyphs.command(_n))) if _n else None for _n, _l, _h in (
             ("new", say("New", "새로"), say("A new script  Ctrl+N", "새 스크립트  Ctrl+N")), ("open", say("Open", "열기"), say("Open a file  Ctrl+O", "파일 열기  Ctrl+O")), ("save", say("Save", "저장"), say("Save  Ctrl+S", "저장  Ctrl+S")),
             ("", "", ""), ("undo", say("Undo", "되돌리기"), "Ctrl+Z"), ("redo", say("Redo", "다시"), "Ctrl+Shift+Z"), ("", "", ""), ("run", say("Run", "실행"), say("Reckon it  Ctrl+Enter", "계산하기  Ctrl+Enter")), ("", "", ""))])
         if self.help:
@@ -343,7 +343,7 @@ class Desk:
         if not self.help:
             return
         _text = self.files[self.shown].text
-        self.window.hint(self.help.hint(_text, min(self._at, len(_text))) or say("Ctrl+Space: what can stand here", "Ctrl+Space: 여기에 쓸 수 있는 말"),
+        self.window.hint(self.help.hint(_text, min(self._at, len(_text))) or keys(say("Ctrl+Space: what can stand here", "Ctrl+Space: 여기에 쓸 수 있는 말")),
                          f"{self.files[self._wrong_of].title}: {self._wrong}" if self._wrong and self._wrong_of not in (None, self.shown) and self.files[self._wrong_of].title not in self._wrong else self._wrong)
 
     # ── what the window tells ──
@@ -586,7 +586,7 @@ class Desk:
 
 from .help import PYTHON as _PYTHON              # noqa: E402
 
-KEYS = say("""Ctrl+Enter, F5   run
+KEYS = keys(say("""Ctrl+Enter, F5   run
 Ctrl+Space   what can stand here
 Tab   the next place to fill in, or indent
 Ctrl+/   comment
@@ -606,4 +606,4 @@ Alt+위, Alt+아래   줄 옮기기
 Ctrl+B   파일 · 조각 목록
 Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+W   저장, 열기, 새로, 닫기
 그림에서: 화살표, Delete, Ctrl+Z, 그리고 action 에 정한 키
-판 제목을 오른쪽 단추로 누르면 옮길 자리를 고르고, 끌어도 옮겨집니다""")
+판 제목을 오른쪽 단추로 누르면 옮길 자리를 고르고, 끌어도 옮겨집니다"""))
