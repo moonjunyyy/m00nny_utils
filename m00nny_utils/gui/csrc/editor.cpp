@@ -126,12 +126,21 @@ void Editor::open(const std::string& key, const std::string& title, const std::s
     g_object_set_data_full(G_OBJECT(made.buffer), "key", g_strdup(key.c_str()), g_free);
     g_signal_connect(made.buffer, "changed", G_CALLBACK(+[](GtkTextBuffer* b, Editor* self)
     {
+        {
+            const std::string text = all_of(b);
+            std::lock_guard<std::mutex> lock(self->copies_mutex);
+            self->copies[static_cast<const char*>(g_object_get_data(G_OBJECT(b), "key"))] = text;
+        }
         paint(b, self);
         if (self->gutter) gtk_widget_queue_draw(self->gutter);
         if (!self->quiet && self->documents.count(self->shown_key) && b == self->buffer()) self->moved(true);
     }), this);
     g_signal_connect(made.buffer, "notify::cursor-position", G_CALLBACK(+[](GObject*, GParamSpec*, Editor* self) { if (!self->quiet) self->moved(false); }), this);
     documents[key] = made;
+    {
+        std::lock_guard<std::mutex> lock(copies_mutex);
+        copies[key] = all_of(made.buffer);
+    }
     order.push_back(key);
     paint(made.buffer, this);
     draw_tabs();
@@ -149,6 +158,10 @@ void Editor::close(const std::string& key)
     g_signal_handlers_disconnect_by_data(one->buffer, this);
     g_object_unref(one->buffer);
     documents.erase(key);
+    {
+        std::lock_guard<std::mutex> lock(copies_mutex);
+        copies.erase(key);
+    }
     draw_tabs();
 }
 
@@ -178,8 +191,9 @@ void Editor::title(const std::string& key, const std::string& title, bool change
 
 std::string Editor::read(const std::string& key) const
 {
-    const auto found = documents.find(key);
-    return found == documents.end() ? std::string() : all_of(found->second.buffer);
+    std::lock_guard<std::mutex> lock(copies_mutex);
+    const auto found = copies.find(key);
+    return found == copies.end() ? std::string() : found->second;
 }
 
 void Editor::write(const std::string& key, const std::string& text)

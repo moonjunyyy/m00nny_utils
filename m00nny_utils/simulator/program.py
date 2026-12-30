@@ -32,7 +32,9 @@ import numpy as np
 from ..util.params import add_arguments, describe, from_namespace, param  # noqa: F401
 from ..util.words import say
 from . import files, glyphs
+from .modules import text_of
 from .scene import Scene
+from .sweep import collect
 from .action import label
 from .desk import PANES, Desk
 from .hand import KEYS, Hand
@@ -142,6 +144,30 @@ class Simulator:
     def trace(self, settings, scene, cancelled):
         """Curves that come beside the picture and take longer: yields [(x, y, name), ..], each time all of them. None: curves() has them."""
         return None
+
+    # ── what a sweep of the script draws (sweep.py), where the scene is a deck and `graph` has the choice "sweep" ──
+
+    MEASURES = {}                               # name -> what it is, of what measures() can say
+
+    def usual(self, scene):
+        """What is measured where the script does not say."""
+        return tuple(self.MEASURES)[:1]
+
+    def settled(self, settings, scene, cancelled):
+        """The state that is measured."""
+        _state = None
+        for _state, _ in self.play(settings, scene, None):
+            if cancelled():
+                break
+        return _state
+
+    def measures(self, state, settings, names):
+        """{name: Measure} of those that this state has."""
+        return {}
+
+    def probe(self, state):
+        """What a function of the script is given to measure with."""
+        return state
 
     ERRORS = (FloatingPointError, ValueError, RuntimeError, OSError)
 
@@ -312,12 +338,18 @@ class Simulator:
         save_png(path, _drawn if _lines is None else draw_lines(_drawn, _lines, self.span(state, settings)))
         return _view
 
-    def write_table(self, state, settings, scene, path):
-        _names, _rows = self.table(state, settings, scene)
+    def write_table(self, state, settings, scene, path, swept=None):
+        _names, _rows = self.table(state, settings, scene) if swept is None else self._table_of(swept)
         with open(path, "w", newline="") as f:
             _out = csv.writer(f)
             _out.writerow(_names)
             _out.writerows(_rows)
+
+    @staticmethod
+    def _table_of(swept):
+        _x = sorted({float(_v) for _c in swept.curves for _v in _c[0]})
+        _of = [dict(zip(map(float, _c[0]), _c[1])) for _c in swept.curves]
+        return [swept.axes[0], *(f"{_c[2]} [{swept.axes[1]}]" for _c in swept.curves)], [(_v, *(_o.get(_v, "") for _o in _of)) for _v in _x]
 
     # ── what moves when it is told to (action.py) ──
 
@@ -338,7 +370,7 @@ class Simulator:
         """The text of a scene as it is written now, of one that may be from an earlier version."""
         return text
 
-    def scene_of(self, settings, folder=None):
+    def scene_of(self, settings, folder=None, values=None):
         """The settings with what the scene says of them, and the scene: its text, the file it is in, or the example's.
         folder: where the files it names are, when the setting is the text itself."""
         _text, _folder = settings.scene or self.EXAMPLES[settings.example].text, folder or "."
@@ -349,7 +381,7 @@ class Simulator:
         _text = self.read(_text)
         _own = {"example", "scene", "tool", *self.LOOKS}
         _infos = {_p.name: _p for _p in describe(settings) if not _p.button and _p.name not in _own}
-        _scene = self.Scene(_text, _folder, {_n: _p.type for _n, _p in _infos.items()})
+        _scene = self.Scene(_text, _folder, {_n: _p.type for _n, _p in _infos.items()}, **({"values": values} if values and hasattr(self.Scene, "sweep") else {}))
         return dataclasses.replace(settings, **{_n: _infos[_n].check(_v) for _n, _v in _scene.settings.items()}), _scene
 
     def main(self, argv=None):
@@ -371,7 +403,10 @@ class Simulator:
                 _view = self.write_picture(_state, _settings, _arguments.picture, _arguments.pixels)
                 print(": ".join(_w for _w in (_view.title + (f" ({_view.unit})" if _view.unit else ""), " .. ".join(_w for _w in (_view.low, _view.high) if _w)) if _w))
             if _arguments.table:
-                self.write_table(_state, _settings, _scene, _arguments.table)
+                _swept = None
+                for _swept in collect(self, _settings, _scene) if getattr(_scene, "sweeps", ()) else ():
+                    print(f"{_swept.done} / {_swept.count}", file=sys.stderr)
+                self.write_table(_state, _settings, _scene, _arguments.table, _swept)
             print(self.report(_state, _settings))
         except KeyboardInterrupt:
             return 130
@@ -408,7 +443,7 @@ class _Program:
         self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0)
         self.hand = Hand(self) if _sim.SCRIPT and hasattr(_sim.Scene, "things") else None
         self.desk = Desk(self)
-        self._shown_actions = None
+        self._shown_actions, self.values, self._swept, self._sweep_of, self._graph = None, {}, None, None, None
         _back = self.desk.begin()
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
             self.desk.open(settings.scene)
@@ -465,7 +500,7 @@ class _Program:
             self.hand.left(_before.text)
         self._put(text)
         try:
-            _settings, _scene = _sim.scene_of(dataclasses.replace(self.settings, scene=text or "\n"), self._folder)
+            _settings, _scene = _sim.scene_of(dataclasses.replace(self.settings, scene=text or "\n"), self._folder, self.values)
         except (ValueError, OSError) as _error:
             self._wrong = str(_error)           # it goes on as it was, and this stays in sight
             self.desk.wrong(self._wrong, getattr(_error, "at", None))
@@ -483,6 +518,7 @@ class _Program:
                 fresh |= _name in _sim.FRESH
                 self.set(_name, getattr(_settings, _name))
         self.scene = _scene
+        self._graph_of(_before)
         if self.hand is not None and self.hand.thing() is None:
             self.hand.hold(None)
         self._arrange()
@@ -492,6 +528,51 @@ class _Program:
         """The text of the main file, here and in the window."""
         self.settings = dataclasses.replace(self.settings, scene=text)
         self.desk.put(self.desk.main, text)
+
+    def _graph_of(self, before):
+        """A script that begins to sweep shows the graph of it, and gives the other one back when it does not any more."""
+        if "graph" not in self._infos or "sweep" not in self._infos["graph"].choices:
+            return
+        _is, _was, _now = bool(self.scene.sweeps), bool(before is not None and before.sweeps), self.settings.graph
+        if _is and not _was and _now != "sweep":
+            self._graph = _now
+            self.set("graph", "sweep")
+        elif _was and not _is and _now == "sweep":
+            self.set("graph", self._graph or self._infos["graph"].default)
+
+    @property
+    def sweeping(self):
+        """The graph is that of the sweep."""
+        return getattr(self.settings, "graph", None) == "sweep"
+
+    def _sweep(self):
+        """Begins the runs anew where the script, what it uses or a setting is another."""
+        _scene, _settings = self.scene, self.settings
+        if not getattr(_scene, "sweeps", ()):
+            self._sweep_of = self._swept = None
+            return self.submit("sweep", lambda: None)
+        _of = (_scene.text, tuple((_p, text_of(_p)) for _p in _scene.library.used), tuple(getattr(_settings, _n) for _n in self._infos if _n not in self.simulator.LOOKS and _n not in ("scene", "example")))
+        if _of == self._sweep_of:
+            return
+        self._sweep_of, self._swept = _of, None
+
+        def run():
+            for _swept in collect(self.simulator, _settings, _scene, self.cancelled):
+                self._swept = _swept
+                if self.sweeping:
+                    self._draw_sweep()
+        self.submit("sweep", lambda: self._guarded(run))
+
+    def _draw_sweep(self):
+        _s, _sweeps = self._swept, getattr(self.scene, "sweeps", ())
+        if _s is not None:
+            self.axes(*_s.axes)
+            self.curves(_s.curves)
+            self.marker(_sweeps[0].now if _sweeps else None)
+            return
+        self.axes("", "")
+        self.marker(None)
+        self.curves([(np.linspace(0, 1, 2), np.zeros(2), say("being reckoned ..", "계산하는 중 ..") if _sweeps else say('the script has no sweep: high = sweep("height", 2, 10, 9)', '스크립트에 sweep 이 없습니다: h = sweep("높이", 2, 10, 9)'))])
 
     @staticmethod
     def begins(scene):
@@ -522,6 +603,14 @@ class _Program:
         self.desk.open(path)
 
     def picked(self, x):
+        if self.sweeping:                       # the picture of the value that is pointed at
+            _s = next(iter(getattr(self.scene, "sweeps", ())), None)
+            if _s is not None:
+                _v = min(_s.values, key=lambda _v: abs(_v - x))
+                if _v != _s.now:
+                    self.values[_s.name] = _v
+                    self.write(self.settings.scene, own=False)
+            return
         _new = self.simulator.picked(x, self.settings)
         for _name, _value in _new.items():
             self.set(_name, _value)
@@ -570,7 +659,7 @@ class _Program:
             _sim.write_picture(_state, _s, path if path.lower().endswith(".png") else path + ".png", 1600)
             self.status(say(f"Written: {path}", f"내보냄: {path}"))
         else:
-            _sim.write_table(_state, _s, self.scene, path if path.lower().endswith(".csv") else path + ".csv")
+            _sim.write_table(_state, _s, self.scene, (path if path.lower().endswith(".csv") else path + ".csv"), self._swept if self.sweeping else None)
             self.status(say(f"Written: {path}", f"내보냄: {path}"))
         return True
 
@@ -661,14 +750,17 @@ class _Program:
             self.show_only(list(_shown))
         for _group in self.simulator.GROUPS:
             self.summary(_group, self.simulator.summary(_group, [_p for _n, _p in self._infos.items() if _p.group == _group and (_shown is None or _n in _shown)], self.settings))
+        if self.sweeping:
+            return self._draw_sweep()
         self.axes(*self.simulator.axes(self.settings))
         _x = self.simulator.marker(self.settings)
-        if _x is not None:
+        if _x is not None or "graph" in self._infos:
             self.marker(_x)
 
     def go(self, fresh, names=None):
         _settings, _scene, _sim = self.settings, self.scene, self.simulator
         self.submit("run", lambda: self._guarded(lambda: self._play(_settings, _scene, fresh)))
+        self._sweep()
         if type(_sim).trace is not Simulator.trace and (names is None or set(names) - _sim.UNTRACED):
             self.submit("trace", lambda: self._guarded(lambda: self._trace(_settings, _scene)))
 
@@ -727,7 +819,7 @@ class _Program:
             self._tracers.move(*_flow, passed)
         self._lines()
         self.actions()
-        _curves = _sim.curves(_state, _settings)
+        _curves = None if self.sweeping else _sim.curves(_state, _settings)
         if _curves is not None:
             self.curves(_curves)
         if self.hand is None or not self.hand.busy:             # while something is dragged the line says how the script will read

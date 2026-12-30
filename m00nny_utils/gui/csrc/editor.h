@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <vector>
@@ -70,6 +71,8 @@ private:
     std::map<std::string, GtkWidget*> named;            // labels and buttons whose words the owner gives
     std::map<std::string, std::string> texts;
     std::map<std::string, Document> documents;
+    mutable std::mutex copies_mutex;
+    std::map<std::string, std::string> copies;      // what the documents read: for whoever is not on the thread of the window
     std::vector<std::string> order, known;
     std::string main_key, shown_key;
     std::vector<Offer> offered;

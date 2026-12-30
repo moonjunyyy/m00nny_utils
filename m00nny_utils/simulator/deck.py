@@ -21,6 +21,7 @@ from . import vectors
 from .action import Action
 from .help import Help
 from .modules import Library, text_of
+from .sweep import Sweep, Wanted, through
 from .parts import living
 
 SCRIPT = "<script>"
@@ -163,14 +164,15 @@ def shifted(what, dx, dy=None):
 
 class Deck:
     """text: the script. After it has run: sizes {"x": (from, to), ..}, regions, in the order they were written."""
-    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place")
+    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place", "sweep", "measure")
     NAMES = {}
     PLAIN = None                                # the material of what is given none; None: one has to be given
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
-    def __init__(self, text="", folder=".", known=()):
-        self.text, self.folder, self.known = text, folder, known
-        self.sizes, self.regions, self.settings, self.actions = {}, [], {}, []
+    def __init__(self, text="", folder=".", known=(), values=None):
+        """values: {name of a sweep: which of its values it has this time}."""
+        self.text, self.folder, self.known, self.values = text, folder, known, dict(values or {})
+        self.sizes, self.regions, self.settings, self.actions, self.sweeps, self.wanted = {}, [], {}, [], [], []
         _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", "shifted": shifted, **self.NAMES,
                   **{_w: getattr(self, _w) for _w in self.WORDS}}
         self.library = Library(folder, {**_names, "size": self._size_of_a_part})
@@ -285,6 +287,28 @@ class Deck:
             raise DeckError(say("over is how long it takes, above 0", "over 는 걸리는 시간이고 0보다 커야 합니다"))
         self.actions.append(Action(str(name), _parts, _key, turn, move, float(over), None if about is None else (float(about[0]), float(about[1])), None if at is None else float(at)))
 
+    def sweep(self, name, start, stop=None, count=9, log=False, unit=""):
+        """A number that goes through its values for a graph (sweep.py); here it is the one that is looked at."""
+        if any(_s.name == name for _s in self.sweeps):
+            raise DeckError(say(f"there is a sweep '{name}' already", f"'{name}' sweep 이 이미 있습니다"))
+        _all = through(start, stop, count, log)
+        _now = min(_all, key=lambda _v: abs(_v - self.values.get(name, _all[0])))
+        self.sweeps.append(Sweep(str(name), _all, unit, _now))
+        return int(_now) if all(_v == int(_v) for _v in _all) else _now         # range(..) takes no 3.0
+
+    def measure(self, *what, unit=""):
+        """What is drawn against the sweep: names the program knows, or a name of one's own and a function."""
+        if len(what) == 2 and callable(what[1]):
+            self.wanted.append(Wanted(str(what[0]), what[1], unit))
+        elif what and all(isinstance(_w, str) for _w in what):
+            self.wanted += [Wanted(_w, None, unit) for _w in what]
+        else:
+            raise DeckError(say('as in: measure("charge") or measure("tip", lambda s: s.field(3, 10), unit="V/µm")', '이렇게 씁니다: measure("charge") 또는 measure("끝", lambda s: s.field(3, 10), unit="V/µm")'))
+
+    def at_values(self, values):
+        """The same script with other values of its sweeps."""
+        return type(self)(self.text, self.folder, self.known, values)
+
     def _whole(self, axis):
         if axis not in self.sizes:
             raise DeckError(say(f"size(x=.., y=..) comes first, or say {axis}=(from, to)", f"size(x=.., y=..) 를 먼저 쓰거나 {axis}=(어디부터, 어디까지) 를 줍니다"))
@@ -350,6 +374,9 @@ class Deck:
                         file=say("a PNG or an SVG beside the script", "스크립트 옆의 PNG 나 SVG"), x=say("(from, to)", "(어디부터, 어디까지)"), y=say("where its lowest is, or (from, to)", "아래 끝의 자리, 또는 (어디부터, 어디까지)"), z=say("(from, to)", "(어디부터, 어디까지)")),
         "tilt": Help('tilt("‹name›", ‹15›)', say("Turns what stands there about its middle.", "놓인 것을 가운데 둘레로 기울입니다."), name=say("which", "무엇을"), degrees=say("against the clock", "도, 반시계 방향")),
         "place": Help('place("‹file.py›", at=(‹0›, ‹0›))', say("Another script, put here and moved.", "다른 스크립트를 통째로 이 자리에 옮겨 놓습니다."), file=say("a .py beside this one", "옆에 있는 .py"), at=say("(dx, dy): how far it is moved", "(dx, dy): 옮길 만큼")),
+        "sweep": Help('sweep("‹height›", ‹2›, ‹10›, ‹9›)', say("A number that goes through its values: the graph shows what comes of each.", "값을 바꿔 가며 계산하고 결과를 그래프로 그립니다. 그림은 그 가운데 하나입니다."), name=say("what the axis is called", "축에 적힐 이름"),
+                      start=say("from, or a list of the values", "어디부터, 또는 값의 목록 [2, 4, 8]"), stop=say("to", "어디까지"), count=say("how many", "몇 개"), log=say("True: in equal ratios", "True: 같은 비율로"), unit=say("of the axis", "축의 단위")),
+        "measure": Help('measure("‹name›", lambda s: ‹s.field(3, 10)›, unit="‹V/µm›")', say("What is drawn against the sweep.", "sweep 에 대해 그릴 값."), what=say("a name the program knows, or one of your own and a function", "프로그램이 아는 이름, 또는 내 이름과 함수"), unit=say("of what is measured", "잰 값의 단위")),
         "action": Help('action("‹name›", "‹part›", key="‹f›", turn=‹-30›, over=‹80›)', say("Moves a part at a key, and back at the next press.", "키를 누르면 부품이 움직이고, 다시 누르면 돌아옵니다."), name=say("what its button is called", "단추에 적힐 이름"),
                        part=say("a region, or [several]", "움직일 영역, 또는 [여럿]"), key=say('one letter, such as "f"', '글자 하나, 예: "f"'), turn=say("degrees, against the clock; or a function of the time", "도, 반시계 방향. 시간의 함수도 됩니다"),
                        move=say("(dx, dy); or a function of the time", "(dx, dy). 시간의 함수도 됩니다"), over=say("how long it takes", "걸리는 시간"), about=say("(x, y) of the hinge; left out: its middle", "경첩의 (x, y). 빼면 가운데"), at=say("when it begins by itself", "저절로 시작하는 때")),
