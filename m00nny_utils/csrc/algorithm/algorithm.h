@@ -5,6 +5,7 @@
 #include "common/macros.h"
 #include "algorithm/tsne.h"
 #include "algorithm/kmeans.h"
+#include "algorithm/brownian.h"
 
 static PyModuleDef Algorithm_Module =
 {
@@ -19,6 +20,7 @@ static PyTypeObject* const Algorithm_Types[] =
 {
     &TSNEType,
     &KMeansType,
+    &BrownianType,
 };
 
 PyMODINIT_FUNC PyInit_algorithm(void);
