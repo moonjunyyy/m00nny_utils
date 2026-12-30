@@ -299,7 +299,7 @@ std::string Dock::where(const std::string& name) const
     {
         const bool starts = gtk_paned_get_start_child(GTK_PANED(up)) == one, across = gtk_orientable_get_orientation(GTK_ORIENTABLE(up)) == GTK_ORIENTATION_HORIZONTAL;
         GtkWidget *other = starts ? gtk_paned_get_end_child(GTK_PANED(up)) : gtk_paned_get_start_child(GTK_PANED(up)), *picture = panes.count("picture") ? book_of("picture") : nullptr;
-        if (picture && (picture == other || gtk_widget_is_ancestor(picture, other))) return across ? starts ? "left" : "right" : starts ? "above" : "below";
+        if (picture && other && (picture == other || gtk_widget_is_ancestor(picture, other))) return across ? starts ? "left" : "right" : starts ? "above" : "below";
     }
     return "docked";
 }
@@ -409,7 +409,7 @@ void Dock::remember(const std::string& name)
     if (!GTK_IS_PANED(up)) return;
     const bool starts = gtk_paned_get_start_child(GTK_PANED(up)) == at, across = gtk_orientable_get_orientation(GTK_ORIENTABLE(up)) == GTK_ORIENTATION_HORIZONTAL;
     GtkWidget* beside_ = starts ? gtk_paned_get_end_child(GTK_PANED(up)) : gtk_paned_get_start_child(GTK_PANED(up));
-    for (const std::string& one : order) if (GtkWidget* its = book_of(one); its && (its == beside_ || gtk_widget_is_ancestor(its, beside_))) last.by.push_back(one);
+    for (const std::string& one : order) if (GtkWidget* its = book_of(one); its && beside_ && (its == beside_ || gtk_widget_is_ancestor(its, beside_))) last.by.push_back(one);
     last.side = across ? starts ? "left" : "right" : starts ? "above" : "below";
     const int size = across ? gtk_widget_get_width(up) : gtk_widget_get_height(up);
     const double share = size > 40 ? gtk_paned_get_position(GTK_PANED(up)) / static_cast<double>(size) : 0.5;

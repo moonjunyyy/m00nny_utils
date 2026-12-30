@@ -221,9 +221,10 @@ class Model:
                 _all.append(("!remove", say("Take it away", "지우기") if not _b.once else say("As it was at first", "처음 값으로"), "button", "", "", "", "", [], []))
         elif _n.thing is not None:
             _all.append(("", say("Where it is from", "만든 곳"), "said", say(f"line {_n.thing.where[0]} of the script: a loop, a function or another file. It is changed there, or moved on the picture.", f"스크립트 {_n.thing.where[0]}번째 줄(반복문, 함수, 또는 다른 파일). 거기서 고치거나 그림에서 옮깁니다.") if _n.thing.where else "", "", "", "", [], []))
+        _fit = self.sim.relevant(self.window.settings) if _b.params and _n.depth == 0 else None         # None: all of them
         for _name in _b.params if _n.depth == 0 else ():
             _p = self.window._infos.get(_name)
-            if _p is None:
+            if _p is None or _fit is not None and _name not in _fit:
                 continue
             _v = getattr(self.window.settings, _name)
             _all.append(("=" + _name, _p.label, "choice" if _p.choices is not None else "switch" if _p.type is bool else "number", ("1" if _v else "0") if _p.type is bool else str(_v), "", _p.unit or "", _p.help or "",

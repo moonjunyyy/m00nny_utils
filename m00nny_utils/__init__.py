@@ -1,4 +1,4 @@
-__version__ = "1.9.0"               # as pyproject.toml has it; a program that needs a newer one can ask
+__version__ = "1.9.1"               # as pyproject.toml has it; a program that needs a newer one can ask
 
 from . import algorithm
 from . import linalg
