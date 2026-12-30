@@ -31,6 +31,7 @@ C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러
 | `util.imagefile`, `videofile`, `audiofile`, `arrayfile` | 파일을 NumPy 배열이나 텐서로 읽는다. 증강은 `util.augmentation` |
 | `system` | 로그(`log`), 스레드 작업(`task_pool`), 폴더 나무(`path_tree`), TLS 통신(`channel`) |
 | `util.native_build`, `device/` | 다른 저장소의 C++ 확장을 import 할 때 빌드한다 |
+| `[ml]` `algorithm` | k-평균, t-SNE, 브라운 경로(`Brownian`) |
 | `[ml]` `torch`, `datasets`, `util.dataloader` | 학습 뼈대, LoRA · 연속 학습, 분산 · 양자화, 추론 서버, 데이터셋 |
 
 ## 창 하나
@@ -124,6 +125,17 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 | 조각 | `# %% 이름` 줄부터 다음 `# %%` 까지. 왼쪽 목록에서 끄고(`# %% [off] 이름`), 접고, **파일 → 조각을 파일로 내보내기** 로 떼어 낸다. 떼어 낸 자리에는 가져오는 줄이 남는다 |
 | 실행 | Ctrl+Enter, F5. `size` 가 없는 파일(모듈)에서 누르면 ▶ 표시된 파일이 실행된다. **실행 → 쓰는 대로 실행** 을 켜면 맞는 글이 될 때마다 돈다 |
 
+### 값을 바꿔 가며 그래프로
+
+```python
+h = sweep("높이", 2, 14, 13, unit="µm")                       # 어디부터, 어디까지, 몇 개. 목록 [2, 4, 8] 이나 log=True 도 된다
+gap = sweep("오목 깊이", [0.1, 0.3, 0.45], unit="µm")          # 둘째 것은 값마다 선 하나
+measure("charge")                                              # 프로그램이 아는 값. 적지 않으면 알아서 하나를 고른다
+measure("끝 바로 위", lambda s: s.field(0.45, h + 0.1), unit="V/µm")     # 내가 정하는 값
+```
+
+`h` 를 그냥 수처럼 쓰면 된다. 곡선 판이 이 그래프로 바뀌고, 한 점이 풀릴 때마다 이어진다. 그래프를 누르면 그 값의 그림이 위에 나온다. 단위가 다른 것을 함께 재면 각각 가장 큰 값에 대한 비로 그리고 그 값을 이름 옆에 적는다. 풀리지 않는 값은 건너뛰고 몇 개인지 축에 적는다. **파일 → 곡선을 CSV 로 내보내기**, 또는 창 없이 `--table a.csv`.
+
 스크립트는 그냥 실행되는 파이썬이다. 모르는 사람의 파일은 읽어 보고 연다. 틀린 곳을 찾느라 쓰는 동안에도 실행된다.
 
 ## 환경 변수
@@ -139,6 +151,6 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.7.0` 을 올린 뒤 `uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.8.0` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).
