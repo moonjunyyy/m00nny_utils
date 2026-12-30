@@ -271,6 +271,19 @@ std::vector<Part> parts_of(PyObject* list)
     });
 }
 
+std::vector<std::string> texts_of(PyObject* list)
+{
+    const Ref all(checked(PySequence_Tuple(list)));
+    std::vector<std::string> made;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(all.object); i++)
+    {
+        const char* one = PyUnicode_AsUTF8(PyTuple_GET_ITEM(all.object, i));
+        if (!one) throw PythonError();
+        made.emplace_back(one);
+    }
+    return made;
+}
+
 } // namespace
 
 // ── Window ───────────────────────────────────────────────────────────────
@@ -279,13 +292,13 @@ int
 Window_init
 (WindowObject *self, PyObject *args, PyObject *kwds)
 {
-    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", "on_event", "desk", "panes", NULL};
+    static const char* names[] = {"title", "controls", "width", "height", "x_label", "y_label", "on_change", "on_pick", "on_point", "on_file", "groups", "panel", "on_event", "desk", "panes", "outline", NULL};
     const char *title, *x_label = "", *y_label = "";
     PyObject *controls = NULL, *on_change = Py_None, *on_pick = Py_None, *on_point = Py_None, *on_file = Py_None, *groups = NULL, *on_event = Py_None, *panes = NULL;
-    int desk = 0;
+    int desk = 0, outline = 0;
     WindowOptions options;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOiOpO", const_cast<char**>(names), &title, &controls,
-                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel, &on_event, &desk, &panes)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|OiissOOOOOiOpOp", const_cast<char**>(names), &title, &controls,
+                                     &options.width, &options.height, &x_label, &y_label, &on_change, &on_pick, &on_point, &on_file, &groups, &options.panel, &on_event, &desk, &panes, &outline)) return -1;
     if (self->window) { PyErr_SetString(PyExc_RuntimeError, "the window is made already"); return -1; }
     return guarded(-1, [&]
     {
@@ -305,7 +318,7 @@ Window_init
                 options.groups.push_back({name, head, text});
             }
         }
-        options.desk = desk != 0;
+        options.desk = desk != 0, options.outline = outline != 0;
         if (panes) options.panes = pairs_of(panes);
         auto window = std::make_unique<Window>(std::move(options));
         self->on_change = on_change == Py_None ? NULL : Py_NewRef(on_change);
@@ -811,6 +824,55 @@ Window_words
     PyObject* a0;
     if (!PyArg_ParseTuple(args, "O", &a0)) return NULL;
     return with(self, [&](Window& w) { w.words(each_of<std::string>(a0, text_of)); });
+}
+
+PyObject*
+Window_tree
+(WindowObject *self, PyObject *args)
+{
+    PyObject* list;
+    const char* chosen;
+    if (!PyArg_ParseTuple(args, "Os", &list, &chosen)) return NULL;
+    return with(self, [&](Window& w)
+    {
+        w.tree(each_of<Node>(list, [](PyObject* one)
+        {
+            const char *id, *title, *note;
+            int depth, wrong;
+            PyObject* add;
+            if (!PyArg_ParseTuple(one, "sssipO", &id, &title, &note, &depth, &wrong, &add)) throw PythonError();
+            return Node{id, title, note, depth, wrong != 0, pairs_of(add)};
+        }), chosen);
+    });
+}
+
+PyObject*
+Window_form
+(WindowObject *self, PyObject *args)
+{
+    const char *title, *text;
+    PyObject* list;
+    if (!PyArg_ParseTuple(args, "ssO", &title, &text, &list)) return NULL;
+    return with(self, [&](Window& w)
+    {
+        w.form(title, text, each_of<Setting>(list, [](PyObject* one)
+        {
+            const char *name, *label, *kind, *value, *usual, *unit, *help;
+            PyObject *choices, *words;
+            if (!PyArg_ParseTuple(one, "sssssssOO", &name, &label, &kind, &value, &usual, &unit, &help, &choices, &words)) throw PythonError();
+            return Setting{name, label, kind, value, usual, unit, help, texts_of(choices), texts_of(words)};
+        }));
+    });
+}
+
+PyObject*
+Window_log
+(WindowObject *self, PyObject *args)
+{
+    const char* line;
+    int wrong = 0;
+    if (!PyArg_ParseTuple(args, "s|p", &line, &wrong)) return NULL;
+    return with(self, [&](Window& w) { w.log(line, wrong != 0); });
 }
 
 PyObject*

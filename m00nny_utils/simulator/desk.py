@@ -15,9 +15,9 @@ from .help import Assistant
 
 STATE = "M00NNY_STATE"                          # the folder of what is kept; empty: nothing is
 RECENT = 10
-PANES = [("script", say("Script", "스크립트")), ("settings", say("Settings", "설정")), ("picture", say("Picture", "그림")), ("curves", say("Curves", "곡선")),
-         ("left", say("To the left", "왼쪽으로")), ("middle", say("To the middle", "가운데로")), ("right", say("To the right", "오른쪽으로")), ("below", say("Below", "아래로")),
-         ("float", say("A window of its own", "따로 뜬 창으로")), ("away", say("Put away", "감추기"))]
+PANES = [("model", say("Model", "모델")), ("script", say("Script", "스크립트")), ("settings", say("Settings", "설정")), ("picture", say("Picture", "그림")), ("curves", say("Curves", "곡선")), ("log", say("Log", "기록"))]
+PLACES = [("left", say("To the left", "왼쪽으로")), ("right", say("To the right", "오른쪽으로")), ("above", say("Above", "위로")), ("below", say("Below", "아래로")), ("middle", say("Behind the picture", "그림과 겹치게")),
+          ("sub", say("A window within this one", "창 안의 작은 창으로")), ("float", say("A window of its own", "따로 뜬 창으로")), ("away", say("Put away", "감추기"))]
 USUAL = {"words": True, "letters": 10.5, "side": True, "live": False}
 
 
@@ -47,6 +47,7 @@ class Desk:
         self.recent, self.set, self.asked, self._layout, self._usual_layout = [], dict(USUAL), {}, "", ""
         self.help = Assistant(self.sim.Scene) if self.sim.SCRIPT and hasattr(self.sim.Scene, "WORDS") and hasattr(self.sim.Scene, "HELP") else None
         self._kept, self._there, self._ready = None, [], False
+        self._which = "panes of the tree" if self.sim.TREE else "panes"        # panes that were put about for the other window say nothing of this one
 
     @staticmethod
     def _new_title(n):
@@ -65,7 +66,8 @@ class Desk:
                 ("put", say("Put in its place", "바꿀 말")), ("replace", say("Replace", "바꾸기")), ("replace_all", say("All", "모두"))])
         _w.tools([(_n, _l, keys(_h), _w.strokes(glyphs.command(_n))) if _n else None for _n, _l, _h in (
             ("new", say("New", "새로"), say("A new script  Ctrl+N", "새 스크립트  Ctrl+N")), ("open", say("Open", "열기"), say("Open a file  Ctrl+O", "파일 열기  Ctrl+O")), ("save", say("Save", "저장"), say("Save  Ctrl+S", "저장  Ctrl+S")),
-            ("", "", ""), ("undo", say("Undo", "되돌리기"), "Ctrl+Z"), ("redo", say("Redo", "다시"), "Ctrl+Shift+Z"), ("", "", ""), ("run", say("Run", "실행"), say("Reckon it  Ctrl+Enter", "계산하기  Ctrl+Enter")), ("", "", ""))])
+            ("", "", ""), ("undo", say("Undo", "되돌리기"), "Ctrl+Z"), ("redo", say("Redo", "다시"), "Ctrl+Shift+Z"), ("", "", ""), ("run", say("Run", "실행"), say("Reckon it  Ctrl+Enter", "계산하기  Ctrl+Enter")), ("", "", ""),
+            *([("picture", say("Picture", "그림 저장"), say("Write the picture as a PNG", "그림을 PNG 로 내보내기")), ("table", say("Table", "표 저장"), say("Write the curves as a CSV", "곡선을 CSV 로 내보내기")), ("usual", say("Panes", "처음 배치"), say("The panes as at first", "판을 처음 자리로")), ("", "", "")] if self.sim.TREE else []))])
         if self.help:
             _w.words([*self.help.words, *self.help.names])
         _path = self._file()
@@ -76,7 +78,9 @@ class Desk:
             _kept = {}
         self.recent = [_p for _p in _kept.get("recent", []) if os.path.isfile(_p)][:RECENT]
         self.set |= {_k: _v for _k, _v in _kept.get("set", {}).items() if _k in USUAL and type(_v) in (type(USUAL[_k]), int, float)}
-        self._layout = _kept.get("layout", "")
+        self._layout = _kept.get(self._which, "")
+        if self.sim.TREE:                       # what a simulation is made of is there when it begins, wherever it was put
+            self._layout = re.sub(r"\b(model|script|settings)=away", r"\1=home", self._layout)
         if self._layout:
             _w.arrange(self._layout)
         if os.path.isdir(_kept.get("folder", "")):
@@ -110,7 +114,7 @@ class Desk:
         _path = self._file()
         if not _path or not self._ready:
             return
-        _now = {"recent": self.recent, "set": self.set, "layout": self._layout, "folder": self.folder,
+        _now = {"recent": self.recent, "set": self.set, self._which: self._layout, "folder": self.folder,
                 "files": [{"path": _f.path, "title": _f.title, "text": _f.text if _f.changed or not _f.path else None, "main": _k == self.main, "shown": _k == self.shown}
                           for _k, _f in self.files.items() if _f.path or _f.text.strip()]}
         if _now == self._kept:
@@ -485,7 +489,7 @@ class Desk:
         _edit = [("undo", say("Undo", "되돌리기"), "~<Control>z"), ("redo", say("Redo", "다시 하기"), "~<Control><Shift>z"), None, ("cut", say("Cut", "잘라내기"), "~<Control>x"), ("copy", say("Copy", "복사"), "~<Control>c"),
                  ("paste", say("Paste", "붙여넣기"), "~<Control>v"), ("all", say("Select all", "모두 선택"), "~<Control>a"), None, ("find", say("Find and replace", "찾기 · 바꾸기"), "<Control>f"),
                  ("comment", say("Comment", "주석으로 / 주석 풀기"), "~<Control>slash"), ("fold", say("Fold the parts", "조각 모두 접기")), ("unfold", say("Unfold the parts", "조각 모두 펴기"))]
-        _panes = [(_name, [*((f"pane:{_n}:{_to}", _l, "", _tick(_at.get(_n) == _to)) for _to, _l in PANES[4:])]) for _n, _name in PANES[:4] if _n in _at]
+        _panes = [(_name, [*((f"pane:{_n}:{_to}", _l, "", _tick(_at.get(_n) == _to)) for _to, _l in PLACES)]) for _n, _name in PANES if _n in _at]
         _view = [*((f"show:{_k}", _v.name, "", _tick(getattr(_w.settings, "show", None) == _k)) for _k, _v in _s.VIEWS.items()), None,
                  *_panes, ("usual", say("The panes as at first", "처음 배치로")), None,
                  *([("set:side", say("Files and parts", "파일 · 조각 목록"), "<Control>b", _tick(self.set["side"]))] if _script else []), ("set:words", say("Names under the buttons", "단추 이름 보이기"), "", _tick(self.set["words"])),
@@ -539,7 +543,9 @@ class Desk:
             _w.quit()
         elif _what == "words":
             _w.step("words")
-            _w.arrange("settings=" + (dict(_p.split("=") for _p in _w.layout().split(";") if "=" in _p).get("settings", "left").replace("away", "home")))
+            if _w.model is not None:
+                _w.model.choose("help")
+            "settings=away" in _w.layout() and _w.arrange("settings=home")
         elif _what == "keys":
             _w.question("keys", say("Keys", "단축키"), KEYS, [say("Close", "닫기")])
         elif _what == "show":
@@ -548,7 +554,7 @@ class Desk:
             _pane, _to = _of.split(":")
             _w.arrange(f"{_pane}={_to}")
         elif _what == "usual":
-            _w.arrange("script=home;settings=home;picture=home;curves=home;#left=620;#right=360;#below=254")
+            _w.arrange("#tree=first")
         elif _what == "set":
             self.set[_of] = not self.set[_of]
             _w.tick(name, self.set[_of])
@@ -596,7 +602,7 @@ Alt+Up, Alt+Down   move the line
 Ctrl+B   the list of files and parts
 Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+W   save, open, new, close
 On the picture: arrows, Delete, Ctrl+Z, and the keys of the actions
-Right button on the title of a pane: put it elsewhere; or draw it there""", """Ctrl+Enter, F5   실행
+Panes: draw one by its title to a side of another, or onto its middle; ▣ a window within this one, ↗ one of its own, × away (View brings it back)""", """Ctrl+Enter, F5   실행
 Ctrl+Space   여기에 쓸 수 있는 말
 Tab   다음 채울 자리, 또는 들여쓰기
 Ctrl+/   주석
@@ -606,4 +612,4 @@ Alt+위, Alt+아래   줄 옮기기
 Ctrl+B   파일 · 조각 목록
 Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+W   저장, 열기, 새로, 닫기
 그림에서: 화살표, Delete, Ctrl+Z, 그리고 action 에 정한 키
-판 제목을 오른쪽 단추로 누르면 옮길 자리를 고르고, 끌어도 옮겨집니다"""))
+판: 제목을 끌어 다른 판의 가장자리에 놓으면 그쪽에 나란히, 가운데에 놓으면 겹쳐집니다. ▣ 창 안의 작은 창, ↗ 따로 뜬 창, × 감추기 (보기 메뉴에서 다시 켭니다)"""))

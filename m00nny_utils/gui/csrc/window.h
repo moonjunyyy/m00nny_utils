@@ -98,12 +98,30 @@ struct Problem { long line = 0; std::string text; };                // of a scri
 struct Offer { std::string label, insert, what, detail; };          // that may stand where the cursor is; in insert, \u2039..\u203a is to be filled in
 struct Part { std::string title, path, note; bool on = true, here = false; };       // of a script, or a file beside it
 
+/* Of the tree of what a simulation is made of (Outline). add: what the button on it offers, told as on_event("add", what, 0). */
+struct Node
+{
+    std::string id, title, note;
+    int depth = 0;
+    bool wrong = false;
+    std::vector<std::pair<std::string, std::string>> add;
+};
+
+/* A setting of what is chosen in the tree. kind: number, text, choice, switch, said (to be read), section, button. Of several parts (such as from, to), value
+   has a line for each, and words what stands before each; words of a choice are what its choices are called. usual: what counts where nothing is written. */
+struct Setting
+{
+    std::string name, label, kind, value, usual, unit, help;
+    std::vector<std::string> choices, words;
+};
+
 struct WindowOptions
 {
     std::string title, x_label, y_label;
     int width = 1180, height = 860, panel = 0;      // panel: how wide the steps are at first; 0: as usual
     std::vector<Control> controls;
     std::vector<Group> groups;          // in their order; none: one panel on the right
+    bool outline = false;               // of a desk: "settings" is a tree and the settings of what is chosen in it (tree, form); there is a "log" too
     bool desk = false;                  // with menus, and panes that can be put elsewhere: "script", "settings", "picture", "curves"
     std::vector<std::pair<std::string, std::string>> panes;     // what these are called
 };
@@ -161,6 +179,9 @@ public:
     void save(std::string path);                        // the window as it looks, as a PNG
 
     // of a desk
+    void tree(std::vector<Node> all, std::string chosen);           // on_event("node", id), ("add", what), ("remove", id)
+    void form(std::string title, std::string text, std::vector<Setting> all);   // on_event("field", name and, a line each, what its parts are now)
+    void log(std::string line, bool wrong);
     void menus(std::vector<MenuItem> all);
     void tick(const std::string& id, bool on);          // of a menu
     void tools(std::vector<ToolButton> all);

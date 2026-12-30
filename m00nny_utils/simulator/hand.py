@@ -59,6 +59,8 @@ class Hand:
         self.held = None if thing is None else (thing.name, [_r for _r in self.scene.things() if _r.name == thing.name].index(thing))
         if mark:
             self.window.mark("scene", *((-1, -1) if thing is None or thing.where is None else (thing.where[0] - 1, thing.where[2] - 1)))
+        if thing is not None and self.window.model is not None:
+            self.window.model.held(thing.where)
         self.draw()
 
     def at(self, x, y):

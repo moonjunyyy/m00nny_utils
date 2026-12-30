@@ -30,14 +30,15 @@ class Window(native.Window):
     def __new__(cls, *_, **__):
         return super().__new__(cls)
 
-    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0, desk=False, panes=()):
+    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0, desk=False, panes=(), outline=False):
         """groups: (name, title, text) of the steps of the panel, which is then on the left; a setting says its group (util.params).
-        desk: with menus, and panes that can be put elsewhere; panes: (name, what it is called) each."""
+        desk: with menus, and panes that can be put elsewhere; panes: (name, what it is called) each.
+        outline: in place of the panel a tree of what the simulation is made of, with the settings of what is chosen in it (tree, form), and a log."""
         self._desk = desk
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event, desk, list(panes))
+                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event, desk, list(panes), outline)
         for _p in self._infos.values():
             if _p.tiles:
                 for _i, _choice in enumerate(_p.choices):

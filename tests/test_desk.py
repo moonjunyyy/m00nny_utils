@@ -1,6 +1,7 @@
 """The files and the parts of a script, what an editor offers, and the window round them."""
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -118,7 +119,7 @@ def test_the_window_keeps_what_is_open(tmp_path, folder):
     except NoDisplay as error:
         pytest.skip(str(error))
     kept = json.loads(next((tmp_path / "state").iterdir()).read_text())
-    assert len(kept["files"]) == 3 and "curves=right" in kept["layout"]
+    assert len(kept["files"]) == 3 and "curves=right" in kept["panes"]
 
 
 def test_a_dialog_for_files_opens_where_the_system_knows_nothing_of_gtk(tmp_path):
@@ -167,14 +168,19 @@ def user(window, until):
     until(lambda: desk.files[desk.shown].text == "size(1, 1)\n", "that it is known")
     for where in ("float", "right", "away", "home", "right"):
         window.arrange(f"curves={where}")
-        until(lambda: f"curves={'below' if where == 'home' else where}" in window.layout(), where)      # noqa: B023
+        until(lambda: f"curves={'right' if where == 'home' else where}" in window.layout(), where)      # noqa: B023
     window.arrange("picture=float")
     until(lambda: "picture=float" in window.layout(), "the picture in a window of its own")
     drawn = window.fields
     event("run", main, 0)
     until(lambda: window.fields > drawn, "a picture there")
     window.arrange("picture=home")
-    until(lambda: "curves=right" in desk._layout and "picture=middle" in desk._layout, "that it is kept")
+    until(lambda: "curves=right" in desk._layout and "picture=middle" in desk._layout, "that it is where it was, and kept")
+    before = window.layout().split(";#subs")[0]
+    for where in ("sub", "home", "away", "home"):
+        window.arrange(f"script={where}")
+        until(lambda: f"script={'left' if where == 'home' else where}" in window.layout(), where)       # noqa: B023
+    until(lambda: re.sub(r"[.0-9]+", "", window.layout().split(";#subs")[0]) == re.sub(r"[.0-9]+", "", before), "the panes as they were")
 
 
 if __name__ == "__main__":
