@@ -131,6 +131,14 @@ void FieldView::draw(int width, int height, float phase)
     gl::check("FieldView.draw");
 }
 
+float FieldView::value(double across, double up) const
+{
+    if (!image || !(across >= 0 && across < 1 && up >= 0 && up < 1)) return NAN;
+    const std::size_t at = 3 * (static_cast<std::size_t>(up * image->height) * image->width + static_cast<std::size_t>(across * image->width));
+    const float *v = image->texels.data() + at;
+    return v[2] < 0.5f ? NAN : magnitude ? std::hypot(v[0], v[1]) : v[0];
+}
+
 std::array<float, 4> FieldView::place(int width, int height) const
 {
     if (!image || width <= 0 || height <= 0) return {0, 0, 1, 1};

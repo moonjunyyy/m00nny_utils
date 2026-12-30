@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "m00nny-utils"
-version = "1.3.0"
+version = "1.6.0"
 description = "Personal utilities: system, util, media files, gui and blocks (C++); with [ml] datasets, torch (runtime, layers, continual learning, parallel) and the native (C++/CUDA) library."
 readme = "readme.md"
 requires-python = ">=3.12"

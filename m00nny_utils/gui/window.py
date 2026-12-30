@@ -19,7 +19,8 @@ from ..util.params import describe
 from .native import native
 from .picture import _plain, plain_curves
 
-# legend(title, low, middle, high), span(x0, x1, y0, y1, ruler), scale(value) and ask_file(title) are the C++ window's own.
+# legend(title, low, middle, high, unit), span(x0, x1, y0, y1, ruler, unit, per), scale(value), axes(x, y), summary(group, text), step(group) and
+# ask_file(title) are the C++ window's own.
 _KINDS = {bool: "switch", int: "integer", float: "real"}
 
 
@@ -29,11 +30,12 @@ class Window(native.Window):
     def __new__(cls, *_, **__):
         return super().__new__(cls)
 
-    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860):
+    def __init__(self, settings, title, x_label="", y_label="", width=1180, height=860, groups=(), panel=0):
+        """groups: (name, title, text) of the steps of the panel, which is then on the left; a setting says its group (util.params)."""
         self.settings = settings
         self._infos = {_p.name: _p for _p in describe(settings)}
         super().__init__(title, [self._control(_p) for _p in self._infos.values()], width, height, x_label, y_label,
-                         self._changed, self.picked, self.pointed, self.filed)
+                         self._changed, self.picked, self.pointed, self.filed, list(groups), panel, self.event)
         for _p in self._infos.values():
             if _p.tiles:
                 for _i, _choice in enumerate(_p.choices):
@@ -53,6 +55,11 @@ class Window(native.Window):
 
     def filed(self, path):
         """A file was dropped on the window, or chosen after ask_file."""
+
+    def event(self, kind, name, number):
+        """"key": one was pressed on the field (name: "delete", "ctrl+shift+z", ..); "cursor": the user's is on this line of a text control
+        (name). True: it was for something."""
+        return False
 
     def pressed(self, name):
         """A button of the panel (param(False, button=True))."""
@@ -93,7 +100,7 @@ class Window(native.Window):
     def _control(self, info):
         return (info.name, info.label, info.help, self._kind(info), self._to_control(info, info.default), info.low, info.high,
                 info.step, [str(_c) for _c in info.names or info.choices or ()], info.log, info.tiles, info.more,
-                info.glyph is not None and not info.tiles)
+                info.glyph is not None and not info.tiles, info.unit, info.group)
 
     def _changed(self, changes):
         for _name in [_n for _n in changes if self._infos[_n].button]:

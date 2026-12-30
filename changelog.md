@@ -3,6 +3,29 @@
 판은 `큰.가운데.작은` 이다. 있던 것을 부르는 법이 달라지면 큰 수, 새로 할 수 있는 일이 생기면 가운데, 고치기만 했으면 작은 수를 올린다.
 `pyproject.toml` 과 `m00nny_utils/__init__.py` 의 `__version__` 을 함께 올리고(시험이 맞춰 본다), 여기에 적고, `v1.1.0` 처럼 태그를 붙인다. 쓰는 저장소는 가지가 아니라 태그를 받는다.
 
+## 1.6.0
+
+- `simulator.hand`, `simulator.edit`: 그림 위에서 편집한다. 고르기, 끌어 옮기기, 손잡이로 늘이기 · 꼭짓점 · 돌리기, 복제(Ctrl+D), 지우기, 화살표, 되돌리기(Ctrl+Z, Ctrl+Shift+Z). 끄는 동안 가까운 변에 붙고(Alt 로 끔), Shift 는 곧게 또는 15° 씩. 고친 결과는 스크립트의 수로 남는다. 반복문이나 함수에서 나온 것은 함께 움직인다.
+- 3차원 장면은 위에서 본 x–z 에서도 고친다(`Simulator.above`).
+- 스크립트의 줄과 그림이 서로 짚는다: 커서가 있는 줄의 것이 골라지고, 고른 것의 줄에 색이 든다.
+- `simulator.deck`: 영역이 어느 줄에서 나왔는지(`Region.where`), 스크립트에서 쓰는 `shifted`.
+- `gui.window`: 글쇠와 커서(`event`), 줄에 색(`mark`), 눌린 글쇠(`held`).
+
+## 1.5.0
+
+- `simulator.deck`: 반도체 시뮬레이터의 입력처럼 적는 장면. `size(x, y, z)`, `region(이름, 재료, x=(어디부터, 어디까지), y=.., round=..)`, `circle`, `polygon`, `cylinder`, `drawing`, `tilt`. 파이썬 그대로라 `for` 로 늘어놓을 수 있다. 그림 위에서 끈 것은 스크립트 한 줄이 된다.
+- `simulator`: 그림 위의 이름표(`labels`), 장면의 줄이 아닌 끌기(`dragged`), 끈 것을 스크립트로(`code`), 프로그램의 단추(`pressed`), 알갱이의 자리 바꾸기(`specks`). `gui.window`: `labels`.
+- `util.units`: 접두어 a, f.
+
+## 1.4.0
+
+- `simulator`: 창이 시뮬레이션 툴의 순서를 따른다. 프로그램이 `GROUPS` 로 단계를 정하면 왼쪽에 단계 목록(이름 아래에 지금 값)과 고른 단계의 설정이, 그림 위에 보기가 놓인다. 없으면 예전 배치다. 새로: `unit`, `axes`, `clicked`, `summary`, `View.unit`.
+- `simulator`: 장면이 스크립트인 프로그램(`SCRIPT = ".py"`, `program.script()`), 연 파일을 따라가기, 저장, `read`(예전 글을 지금 말로).
+- `gui`: 여러 줄 글에 색(주석 · 따옴표 · 수 · 예약어), 줄 맞춤 들여쓰기, 끌어서 옮기는 경계.
+- `simulator.lines`: 등고선(`contours`), 점을 잇는 선(`along`), 둥근 간격(`steps`).
+- `util.params`: `param` 에 `unit`, `group`. `util.units`: 접두어를 붙인 단위(`prefixed`, `said`).
+- `gui`: 자와 범례의 단위, 포인터 자리의 값, 슬라이더 곁의 숫자 칸(로그 슬라이더도 직접 친다), `summary`, `step`, `axes`.
+
 ## 1.3.0
 
 - `simulator`: `outlines`, 그림 위에 늘 남는 선(놓인 것의 둘레). 창에서도 `--picture` 에서도 그린다.

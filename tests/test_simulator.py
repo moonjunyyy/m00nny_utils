@@ -41,6 +41,7 @@ class Step:
 class Ripple(Simulator):
     NAME, TITLE, X_LABEL, Y_LABEL = "ripple", "Ripple", "Time", "Size"
     EXAMPLES, VIEWS, FIRST, Settings = EXAMPLES, VIEWS, "one", Settings
+    GROUPS = {"begin": ("Begin", ""), "own": ("Ripple", "what is its own"), "scene": ("Scene", "")}
 
     def play(self, settings, scene, before):
         state = Step(scene, settings.waves, before.time if before else 0.0)
@@ -106,6 +107,20 @@ def test_a_window(tmp_path):
     except (NoDisplay, ImportError) as error:
         pytest.skip(str(error))
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_lines_of_equal_value():
+    from m00nny_utils.simulator import lines
+    x = (np.arange(80) + 0.5) / 80 * 4 - 2
+    found = lines.contours(np.hypot(*np.meshgrid(x, x)), [1.0, 5.0], (-2, 2, -2, 2))
+    assert np.abs(np.hypot(found[:, 0], found[:, 1]) - 1).max() < 2e-3 and abs(np.hypot(*(found[:, 2:4] - found[:, :2]).T).sum() - 2 * np.pi) < 0.02
+    assert not len(lines.contours(np.full((5, 5), np.nan), [0.0], (0, 1, 0, 1)))
+    assert np.allclose(lines.steps(0.1, 1.02, 10), np.arange(0.1, 1.01, 0.1)) and not len(lines.steps(1, 1))
+
+
+def test_units():
+    from m00nny_utils.util.units import prefixed, said
+    assert prefixed(5.94e-5, "m") == (pytest.approx(59.4), "µm") and prefixed(1000, "Pa") == (1.0, "kPa") and said(4.5e-8, "s") == "45 ns" and prefixed(0, "V") == (0.0, "V")
 
 
 def user(window, until):
