@@ -6,6 +6,7 @@ there move together, as do those of one function.
     text = e.move(region, 2, 0)
 """
 import ast
+import inspect
 import math
 
 import numpy as np
@@ -15,7 +16,8 @@ from .deck import DeckError
 
 # where the arguments are, that a call may have by their place
 ARGUMENTS = {"region": ("name", "material", "x", "y", "z", "round"), "circle": ("name", "material", "at", "diameter", "z"), "polygon": ("name", "material", "points", "z", "round"),
-             "cylinder": ("name", "material", "at", "diameter", "y"), "drawing": ("name", "material", "file", "x", "y", "z"), "heater": ("name", "kelvin", "x", "y", "z", "at", "diameter", "round")}
+             "cylinder": ("name", "material", "at", "diameter", "y"), "drawing": ("name", "material", "file", "x", "y", "z"), "heater": ("name", "kelvin", "x", "y", "z", "at", "diameter", "round"),
+             "place": ("file", "at")}
 
 
 class Editor:
@@ -66,9 +68,23 @@ class Editor:
         for _node in ast.walk(self.tree):
             if isinstance(_node, ast.Call) and (_node.lineno, _node.col_offset, _node.end_lineno, _node.end_col_offset) == region.where:
                 _word = _node.func.id if isinstance(_node.func, ast.Name) else ""
+                if _word not in ARGUMENTS and (_own := self._own(_node.func)):
+                    _word = _own
                 if _word in ARGUMENTS and not any(isinstance(_a, ast.Starred) for _a in _node.args) and all(_k.arg for _k in _node.keywords):
                     return _word, _node
         raise DeckError(say(f"'{region.name}' was not put there by a plain call: change it in the script", f"'{region.name}' 은(는) 바로 적은 호출이 아니라서 스크립트에서 고쳐야 합니다"))
+
+    def _own(self, func):
+        """A word of the user's own that has a place to be put at: def ring(at=(0, 0), ..). It can be moved, and what its arguments are is learnt."""
+        _f = eval(compile(ast.Expression(func), "<script>", "eval"), dict(self.deck.names)) if isinstance(func, (ast.Name, ast.Attribute)) else None       # a name, looked up as the script does
+        if not inspect.isfunction(_f):
+            return None
+        _parameters = inspect.signature(_f).parameters
+        if "at" not in _parameters:
+            raise DeckError(say(f"{_f.__name__}(..) put it there: give it an argument at=(0, 0) that says where, and it can be moved here", f"{_f.__name__}(..) 이 놓은 것입니다. 그 함수에 자리를 정하는 at=(0, 0) 인자를 두면 여기서 옮길 수 있습니다"))
+        ARGUMENTS[_word := "own " + _f.__name__] = tuple(_parameters)
+        self.usual = _parameters["at"].default
+        return _word
 
     def argument(self, word, call, name):
         for _k in call.keywords:
@@ -114,11 +130,24 @@ class Editor:
         _n = self.number(abs(_tail))
         return _left if _n == "0" else f"{_left} {'+' if _tail > 0 else '-'} {_n}"
 
+    @staticmethod
+    def _plain(word):
+        if word == "place" or word.startswith("own "):
+            raise DeckError(say("it is of another script or of a word of your own: it can be moved here, the rest is changed there", "다른 스크립트나 직접 만든 함수에서 나온 것입니다. 여기서는 옮기기만 되고, 나머지는 그쪽에서 고칩니다"))
+
     # ── acts ──
 
     def move(self, region, dx, dy):
         _word, _call = self.call_of(region)
         _get = lambda _n: self.argument(_word, _call, _n)       # noqa: E731
+        if _word == "place" or _word.startswith("own "):
+            _at = _get("at")
+            if _at is None:
+                _x, _y = self.usual if _word != "place" and isinstance(self.usual, (tuple, list)) else (0, 0)
+                self._give(_call, "at", f"({self.number(_x + dx)}, {self.number(_y + dy)})")
+            else:
+                self._place(_call, _at, region, dx, dy)
+            return self.done()
         if self.above:
             if _word == "cylinder":
                 self._place(_call, _get("at"), region, dx, dy)
@@ -152,6 +181,7 @@ class Editor:
     def stretch(self, region, sides, dx, dy):
         """sides: of "left", "right", "bottom", "top", that go with the hand; what is round grows about its middle."""
         _word, _call = self.call_of(region)
+        self._plain(_word)
         _get = lambda _n: self.argument(_word, _call, _n)       # noqa: E731
         _way = {"left": -dx, "right": dx, "bottom": -dy, "top": dy}
         if self.above and _word != "cylinder":
@@ -197,6 +227,7 @@ class Editor:
     def corner(self, region, index, dx, dy):
         """One point of a polygon."""
         _word, _call = self.call_of(region)
+        self._plain(_word)
         _points = self.argument(_word, _call, "points")
         if not isinstance(_points, (ast.List, ast.Tuple)) or not all(isinstance(_p, (ast.List, ast.Tuple)) and len(_p.elts) == 2 for _p in _points.elts):
             raise DeckError(say("its points are not written one by one", "점을 하나씩 적은 다각형이 아닙니다"))
@@ -209,7 +240,8 @@ class Editor:
 
     def turn(self, region, degrees):
         """This much more, against the clock."""
-        _, _call = self.call_of(region)
+        _word, _call = self.call_of(region)
+        self._plain(_word)
         if region.circle:
             raise DeckError(say("what is round is not tilted", "둥근 것은 기울일 수 없습니다"))
         _name, _statement = call_name(_call), self._statement(_call)

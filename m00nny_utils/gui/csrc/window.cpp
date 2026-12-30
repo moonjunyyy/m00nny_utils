@@ -8,6 +8,8 @@
 #include <mutex>
 #include <stdexcept>
 
+#include "desk.h"
+#include "editor.h"
 #include "worker.h"
 
 #ifdef LIBM00NNY_GTK
@@ -57,10 +59,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     struct Entry
     {
         Control control;
-        GtkWidget *row = nullptr, *widget = nullptr, *lines = nullptr;
+        GtkWidget *row = nullptr, *widget = nullptr;
+        std::unique_ptr<Editor> lines;
         GtkAdjustment* number = nullptr;
         std::map<int, std::vector<Stroke>> glyphs;
-        long line = -1;                 // of a text, that the cursor is on
         std::map<int, GtkWidget*> pictures;     // where each is drawn
         std::vector<GtkWidget*> tiles;
         State* state = nullptr;
@@ -73,6 +75,15 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     std::map<std::string, Entry> entries;
     GtkWidget *steps = nullptr, *pages = nullptr;           // the list of the groups, and the settings of each
     std::map<std::string, GtkWidget*> summaries, step_rows;
+    Editor* script = nullptr;                               // the first text of several lines
+    std::unique_ptr<Dock> dock;
+    Menus menus;
+    GtkWidget *tool_row = nullptr, *action_row = nullptr;
+    GtkCssProvider* style = nullptr;
+    std::vector<GtkWidget*> names;                          // under the glyphs of tiles and buttons
+    std::map<std::string, std::vector<Stroke>> tool_glyphs;
+    bool worded = true;
+    double letters = 10;
     double pointer_x = -1, pointer_y = -1;                  // over the field, or below 0
 
     FieldView field_view;
@@ -98,6 +109,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     mutable std::mutex text_mutex;
     std::string status_text, trouble_text;
+    std::map<std::string, std::pair<int, std::string>> on_way;      // texts of files that are given and not in the window yet
 
     // ── from any thread to the window's ──
 
@@ -125,6 +137,24 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             if (post.state->window && !post.ticket.cancelled()) post.state->guard([&] { post.act(*post.state); });
             return G_SOURCE_REMOVE;
         }, one, [](gpointer data) { delete static_cast<Post*>(data); });
+    }
+
+    // Text for a file: from now on it is what the file holds, for whoever reads it, though the window has it a moment later.
+    void deliver(const std::string& key, const std::string& text, std::function<void(State&)> act)
+    {
+        {
+            std::lock_guard<std::mutex> lock(text_mutex);
+            auto& one = on_way[key];
+            one.first++, one.second = text;
+        }
+        const std::shared_ptr<void> done(nullptr, [state = weak_from_this(), key](void*)     // when it is there, and when it is given up
+        {
+            const auto self = state.lock();
+            if (!self) return;
+            std::lock_guard<std::mutex> lock(self->text_mutex);
+            if (const auto one = self->on_way.find(key); one != self->on_way.end() && !--one->second.first) self->on_way.erase(one);
+        });
+        post([act = std::move(act), done](State& s) { act(s); });
     }
 
     // No exception may pass through GTK: it is said in the status line instead, for as long as the window is open.
@@ -177,11 +207,29 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     // ── glyphs ──
 
+    static void draw_strokes(GtkWidget* a, cairo_t* cr, int w, int h, const std::vector<Stroke>& all)
+    {
+        GdkRGBA ink;
+        gtk_widget_get_color(a, &ink);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        for (const Stroke& stroke : all)
+        {
+            for (std::size_t i = 0; i + 1 < stroke.points.size(); i += 2) cairo_line_to(cr, stroke.points[i] * w, (1 - stroke.points[i + 1]) * h);
+            if (stroke.color) cairo_set_source_rgb(cr, (*stroke.color)[0], (*stroke.color)[1], (*stroke.color)[2]);
+            else gdk_cairo_set_source_rgba(cr, &ink);
+            cairo_set_line_width(cr, stroke.width);
+            if (stroke.fill) cairo_fill(cr);
+            else cairo_stroke(cr);
+        }
+    }
+
     GtkWidget* glyph_area(Entry& entry, int choice)
     {
         GtkWidget* area = gtk_drawing_area_new();
-        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), GLYPH);
-        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), GLYPH);
+        const int size = options.desk ? 24 : GLYPH;
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), size);
+        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), size);
         gtk_widget_set_halign(area, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
         g_object_set_data(G_OBJECT(area), "choice", GINT_TO_POINTER(choice));
@@ -190,19 +238,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             const Entry& e = *static_cast<Entry*>(data);
             const auto found = e.glyphs.find(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a), "choice")));
             if (found == e.glyphs.end()) return;
-            GdkRGBA ink;
-            gtk_widget_get_color(GTK_WIDGET(a), &ink);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-            for (const Stroke& stroke : found->second)
-            {
-                for (std::size_t i = 0; i + 1 < stroke.points.size(); i += 2) cairo_line_to(cr, stroke.points[i] * w, (1 - stroke.points[i + 1]) * h);
-                if (stroke.color) cairo_set_source_rgb(cr, (*stroke.color)[0], (*stroke.color)[1], (*stroke.color)[2]);
-                else gdk_cairo_set_source_rgba(cr, &ink);
-                cairo_set_line_width(cr, stroke.width);
-                if (stroke.fill) cairo_fill(cr);
-                else cairo_stroke(cr);
-            }
+            draw_strokes(GTK_WIDGET(a), cr, w, h, found->second);
         }, &entry, nullptr);
         entry.pictures[choice] = area;
         return area;
@@ -216,8 +252,46 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         if (const auto area = found->second.pictures.find(choice); area != found->second.pictures.end()) gtk_widget_queue_draw(area->second);
     }
 
+    GtkWidget* tile_for(Entry& entry, int i)
+    {
+        GtkWidget *tile = gtk_toggle_button_new(), *inside = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *name = gtk_label_new(nullptr);
+        const std::unique_ptr<char, Free> small(g_markup_printf_escaped("<small>%s</small>", entry.control.choices[i].c_str()));
+        gtk_label_set_markup(GTK_LABEL(name), small.get());
+        gtk_box_append(GTK_BOX(inside), glyph_area(entry, i));
+        gtk_box_append(GTK_BOX(inside), name);
+        gtk_widget_set_visible(name, worded);
+        names.push_back(name);
+        gtk_widget_set_tooltip_text(tile, entry.control.choices[i].c_str());
+        gtk_button_set_child(GTK_BUTTON(tile), inside);
+        gtk_widget_add_css_class(tile, "m00nny-tile");
+        if (i) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(tile), GTK_TOGGLE_BUTTON(entry.tiles[0]));
+        entry.tiles.push_back(tile);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tile), i == std::get<long>(entry.control.value));
+        g_object_set_data(G_OBJECT(tile), "choice", GINT_TO_POINTER(i));
+        g_signal_connect(tile, "toggled", G_CALLBACK(+[](GtkToggleButton* t, Entry* e)
+        {
+            if (gtk_toggle_button_get_active(t)) e->state->changed(e->control.name, static_cast<long>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(t), "choice"))));
+        }), &entry);
+        return tile;
+    }
+
     GtkWidget* tiles_for(Entry& entry)
     {
+        if (options.desk && (entry.control.group == "bar" || entry.control.group == "tools"))
+        {
+            GtkWidget* flow = gtk_flow_box_new();       // as many beside each other as there is room for
+            gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+            gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(flow), TRUE);
+            gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), entry.control.group == "bar" ? 30 : 1);
+            gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 1);
+            for (std::size_t i = 0; i < entry.control.choices.size(); i++)
+            {
+                GtkWidget* tile = tile_for(entry, static_cast<int>(i));
+                gtk_flow_box_append(GTK_FLOW_BOX(flow), tile);
+                gtk_widget_set_focusable(gtk_widget_get_parent(tile), FALSE);
+            }
+            return flow;
+        }
         GtkWidget* grid = gtk_grid_new();
         gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
         gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
@@ -225,21 +299,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         const int count = static_cast<int>(entry.control.choices.size()), across = count <= MOST_IN_ROW || entry.control.group == "bar" ? count : TILES_IN_ROW;
         for (int i = 0; i < count; i++)
         {
-            GtkWidget *tile = gtk_toggle_button_new(), *inside = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *name = gtk_label_new(nullptr);
-            const std::unique_ptr<char, Free> small(g_markup_printf_escaped("<small>%s</small>", entry.control.choices[i].c_str()));
-            gtk_label_set_markup(GTK_LABEL(name), small.get());
-            gtk_box_append(GTK_BOX(inside), glyph_area(entry, i));
-            gtk_box_append(GTK_BOX(inside), name);
-            gtk_button_set_child(GTK_BUTTON(tile), inside);
-            gtk_widget_add_css_class(tile, "m00nny-tile");
-            if (i) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(tile), GTK_TOGGLE_BUTTON(entry.tiles[0]));
-            entry.tiles.push_back(tile);
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tile), i == std::get<long>(entry.control.value));
-            g_object_set_data(G_OBJECT(tile), "choice", GINT_TO_POINTER(i));
-            g_signal_connect(tile, "toggled", G_CALLBACK(+[](GtkToggleButton* t, Entry* e)
-            {
-                if (gtk_toggle_button_get_active(t)) e->state->changed(e->control.name, static_cast<long>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(t), "choice"))));
-            }), &entry);
+            GtkWidget* tile = tile_for(entry, i);
             gtk_grid_attach(GTK_GRID(grid), tile, i % across, i / across, 1, 1);
         }
         return grid;
@@ -247,30 +307,6 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     // a slider by factors runs over the logarithm of its value
     static double to_slider(const Control& c, double value) { return c.log ? std::log10(value) : value; }
-
-    static std::string lines_of(const Entry& entry)
-    {
-        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(entry.lines));
-        GtkTextIter first, last;
-        gtk_text_buffer_get_bounds(buffer, &first, &last);
-        const std::unique_ptr<char, Free> text(gtk_text_buffer_get_text(buffer, &first, &last, FALSE));
-        return text.get();
-    }
-
-    // A new line begins under the one before, four places farther in after a colon; a tab is four places.
-    static void mark(GtkTextView* view, long first, long last)
-    {
-        GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
-        GtkTextIter a, b;
-        gtk_text_buffer_get_bounds(buffer, &a, &b);
-        gtk_text_buffer_remove_tag_by_name(buffer, "marked", &a, &b);
-        if (first < 0) return;
-        gtk_text_buffer_get_iter_at_line(buffer, &a, static_cast<int>(first));
-        gtk_text_buffer_get_iter_at_line(buffer, &b, static_cast<int>(last));
-        if (!gtk_text_iter_ends_line(&b)) gtk_text_iter_forward_to_line_end(&b);
-        gtk_text_buffer_apply_tag_by_name(buffer, "marked", &a, &b);
-        gtk_text_view_scroll_to_iter(view, &a, 0.1, FALSE, 0, 0);
-    }
 
     static std::string named(guint key, GdkModifierType held)
     {
@@ -280,77 +316,6 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         if (held & GDK_SHIFT_MASK) all += "shift+";
         if (held & GDK_ALT_MASK) all += "alt+";
         return all + (name ? name : "");
-    }
-
-    static gboolean indent(GtkTextView* view, bool line)
-    {
-        GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
-        std::string put = "    ";
-        gtk_text_buffer_delete_selection(buffer, TRUE, TRUE);
-        if (line)
-        {
-            GtkTextIter from, to;
-            gtk_text_buffer_get_iter_at_mark(buffer, &to, gtk_text_buffer_get_insert(buffer));
-            from = to;
-            gtk_text_iter_set_line_offset(&from, 0);
-            const std::unique_ptr<char, Free> held(gtk_text_buffer_get_text(buffer, &from, &to, FALSE));
-            const std::string before = held.get();
-            const std::size_t in = std::min(before.find_first_not_of(' '), before.size()), last = before.find_last_not_of(' ');
-            put = "\n" + std::string(in, ' ') + (last != std::string::npos && before[last] == ':' ? "    " : "");
-        }
-        gtk_text_buffer_insert_at_cursor(buffer, put.c_str(), -1);
-        gtk_text_view_scroll_mark_onscreen(view, gtk_text_buffer_get_insert(buffer));
-        return TRUE;
-    }
-
-    // Colours for comments, words in quotation marks, numbers and what is called: they read alike in a script and in the text of a scene.
-    static void painted(GtkTextBuffer* buffer)
-    {
-        static const struct { const char *name, *color; } kinds[] = {{"comment", "#7a7f87"}, {"quoted", "#2f7d4f"}, {"number", "#a3472c"}, {"word", "#2a5da8"}};
-        for (const auto& kind : kinds) gtk_text_buffer_create_tag(buffer, kind.name, "foreground", kind.color, nullptr);
-        gtk_text_buffer_create_tag(buffer, "marked", "paragraph-background", "#dfeafc", nullptr);
-        const auto paint = +[](GtkTextBuffer* b, gpointer)
-        {
-            static const std::vector<std::string> words = {"for", "in", "if", "elif", "else", "def", "return", "while", "import", "from", "as", "and", "or", "not", "lambda", "with", "True", "False", "None"};
-            GtkTextIter first, last;
-            gtk_text_buffer_get_bounds(b, &first, &last);
-            for (const auto& kind : kinds) gtk_text_buffer_remove_tag_by_name(b, kind.name, &first, &last);
-            const std::unique_ptr<char, Free> held(gtk_text_buffer_get_text(b, &first, &last, FALSE));
-            const std::string text = held.get();
-            const auto letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; };
-            const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-            const auto tag = [&](std::size_t from, std::size_t to, const char* name)
-            {
-                GtkTextIter a, z;
-                gtk_text_buffer_get_iter_at_offset(b, &a, static_cast<int>(g_utf8_strlen(text.c_str(), static_cast<gssize>(from))));
-                gtk_text_buffer_get_iter_at_offset(b, &z, static_cast<int>(g_utf8_strlen(text.c_str(), static_cast<gssize>(to))));
-                gtk_text_buffer_apply_tag_by_name(b, name, &a, &z);
-            };
-            for (std::size_t i = 0; i < text.size();)
-            {
-                std::size_t j = i + 1;
-                if (text[i] == '#') { j = std::min(text.find('\n', i), text.size()); tag(i, j, "comment"); }
-                else if (text[i] == '"' || text[i] == '\'')
-                {
-                    while (j < text.size() && text[j] != text[i] && text[j] != '\n') j++;
-                    j = std::min(j + 1, text.size());
-                    tag(i, j, "quoted");
-                }
-                else if (letter(text[i]))
-                {
-                    while (j < text.size() && (letter(text[j]) || digit(text[j]))) j++;
-                    if (std::find(words.begin(), words.end(), text.substr(i, j - i)) != words.end()) tag(i, j, "word");
-                }
-                else if (digit(text[i]))
-                {
-                    while (j < text.size() && (digit(text[j]) || text[j] == '.' || text[j] == 'e')) j++;
-                    tag(i, j, "number");
-                }
-                i = j;
-            }
-        };
-        g_signal_connect(buffer, "changed", G_CALLBACK(paint), nullptr);
-        paint(buffer, nullptr);
     }
 
     GtkWidget* widget_for(Entry& entry)
@@ -455,42 +420,16 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         }
         case Control::LINES:
         {
-            GtkWidget* view = gtk_text_view_new();
-            gtk_text_view_set_monospace(GTK_TEXT_VIEW(view), TRUE);
-            gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
-            for (const auto margin : {gtk_text_view_set_left_margin, gtk_text_view_set_right_margin, gtk_text_view_set_top_margin, gtk_text_view_set_bottom_margin})
-                margin(GTK_TEXT_VIEW(view), 6);
-            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), std::get<std::string>(c.value).c_str(), -1);
-            GtkEventController* keys = gtk_event_controller_key_new();      // Ctrl+Enter takes it, as Enter does for one line
-            gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
-            g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType held, Entry* e) -> gboolean
+            entry.lines = std::make_unique<Editor>(std::get<std::string>(c.value));
+            if (!script) script = entry.lines.get();
+            entry.lines->take = [e = &entry] { e->state->take(*e); };
+            entry.lines->tell = [this, e = &entry](const std::string& kind, const std::string& key, long number)
             {
-                const bool enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter;
-                const bool with = held & (GDK_CONTROL_MASK | GDK_META_MASK);
-                if (!with && (enter || key == GDK_KEY_Tab)) return indent(GTK_TEXT_VIEW(e->lines), enter);
-                if (!enter || !with) return FALSE;
-                e->state->changed(e->control.name, lines_of(*e));
-                return TRUE;
-            }), &entry);
-            gtk_widget_add_controller(view, keys);
-            entry.lines = view;
-            GtkWidget* scroll = gtk_scrolled_window_new();
-            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-            gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
-            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
-            gtk_widget_set_size_request(scroll, -1, 190);
-            gtk_widget_set_vexpand(scroll, TRUE);
-            painted(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)));
-            g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), "notify::cursor-position", G_CALLBACK(+[](GObject* b, GParamSpec*, Entry* e)
-            {
-                State& state = *e->state;
-                if (state.quiet || !state.owner || !state.owner->on_event || !gtk_widget_has_focus(e->lines)) return;
-                GtkTextIter at;
-                gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(b), &at, gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(b)));
-                const long line = gtk_text_iter_get_line(&at);
-                if (std::exchange(e->line, line) != line) state.guard([&] { state.owner->on_event("cursor", e->control.name, line); });
-            }), &entry);
-            return scroll;
+                bool cared = false;
+                if (owner && owner->on_event) guard([&] { cared = owner->on_event(kind, key, number); });
+                return cared;
+            };
+            return entry.lines->widget();
         }
         default:
         {
@@ -501,6 +440,14 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             return widget;
         }
         }
+    }
+
+    // what is written is to count now: a program with files knows which one that is about
+    void take(Entry& entry)
+    {
+        bool cared = false;
+        if (owner && owner->on_event) guard([&] { cared = owner->on_event("run", entry.lines->shown(), 0); });
+        if (!cared) changed(entry.control.name, entry.lines->read(entry.lines->main()));
     }
 
     void set(const std::string& name, const Value& value, bool tell)
@@ -524,7 +471,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         }
         case Control::BUTTON: if (tell) changed(name, true); break;
         case Control::LINES:
-            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(entry.lines)), std::get<std::string>(value).c_str(), -1);
+            entry.lines->write(entry.lines->main(), std::get<std::string>(value));
             if (tell) changed(name, value);
             break;
         default:
@@ -944,10 +891,10 @@ struct Window::State : std::enable_shared_from_this<Window::State>
             gtk_box_append(GTK_BOX(entry.row), beside);
         }
         else gtk_box_append(GTK_BOX(entry.row), entry.widget);
-        if (control.kind == Control::LINES)
+        if (control.kind == Control::LINES && !options.desk)
         {
             GtkWidget* take = gtk_button_new_with_label(control.choices.empty() ? "Apply (Ctrl+Enter)" : control.choices[0].c_str());
-            g_signal_connect(take, "clicked", G_CALLBACK(+[](GtkButton*, Entry* e) { e->state->changed(e->control.name, lines_of(*e)); }), &entry);
+            g_signal_connect(take, "clicked", G_CALLBACK(+[](GtkButton*, Entry* e) { e->state->take(*e); }), &entry);
             gtk_box_append(GTK_BOX(entry.row), take);
         }
         if (control.more && !to.folded)
@@ -980,7 +927,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     GtkWidget* build_panel()
     {
         Column all = column();
-        for (const Control& control : options.controls) append(all, control);
+        for (const Control& control : options.controls) if (!elsewhere(control)) append(all, control);
         if (all.expander) gtk_box_append(GTK_BOX(all.box), all.expander);
         return scrolled(all.box, true);
     }
@@ -1022,6 +969,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_widget_set_vexpand(pages, TRUE);
         for (const Group& group : options.groups)
         {
+            if (options.desk && std::none_of(options.controls.begin(), options.controls.end(), [&](const Control& c) { return !elsewhere(c) && (c.group == group.name || (&group == &options.groups.back() && !known(c.group))); }) && group.text.empty()) continue;
             GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1), *title = gtk_label_new(nullptr), *summary = gtk_label_new("");
             const std::unique_ptr<char, Free> bold(g_markup_printf_escaped("<b>%s</b>", group.title.c_str()));
             gtk_label_set_markup(GTK_LABEL(title), bold.get());
@@ -1047,7 +995,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
                 gtk_box_append(GTK_BOX(page.box), text);
             }
             for (const Control& control : options.controls)
-                if (control.group == group.name || (&group == &options.groups.back() && control.group != "bar" && !known(control.group))) append(page, control);
+                if (!elsewhere(control) && (control.group == group.name || (&group == &options.groups.back() && control.group != "bar" && !known(control.group)))) append(page, control);
             if (page.expander) gtk_box_append(GTK_BOX(page.box), page.expander);
             gtk_stack_add_named(GTK_STACK(pages), page.box, group.name.c_str());
         }
@@ -1062,6 +1010,225 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         return panel;
     }
 
+    // on a desk these have a place of their own
+    bool elsewhere(const Control& c) const { return options.desk && (c.kind == Control::LINES || c.group == "bar" || c.group == "tools" || c.group == "hidden"); }
+
+    static void round(GtkWidget* box, int across, int down)
+    {
+        for (const auto margin : {gtk_widget_set_margin_start, gtk_widget_set_margin_end}) margin(box, across);
+        for (const auto margin : {gtk_widget_set_margin_top, gtk_widget_set_margin_bottom}) margin(box, down);
+    }
+
+    // over everything the menus and the buttons, below a line of status, between them the panes
+    void build_desk(GtkWidget* over, GtkWidget* plot)
+    {
+        GtkWidget *all = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *hidden = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        menus.bar = gtk_popover_menu_bar_new_from_model(nullptr);
+        menus.chosen = [this](const std::string& id) { if (owner && owner->on_event) guard([&] { owner->on_event("menu", id, 0); }); };
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6), *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        tool_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        gtk_box_append(GTK_BOX(row), tool_row);
+        gtk_box_append(GTK_BOX(row), controls);
+        gtk_widget_add_css_class(row, "m00nny-tools");
+        dock = std::make_unique<Dock>();
+        GtkWidget *picture = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *looks = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *beside = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0), *hand = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        action_row = gtk_flow_box_new();
+        gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(action_row), GTK_SELECTION_NONE);
+        gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(action_row), 12);
+        gtk_widget_set_visible(action_row, FALSE);
+        gtk_widget_set_halign(action_row, GTK_ALIGN_START);
+        for (const Control& control : options.controls)
+        {
+            if (control.kind != Control::LINES && control.group != "bar" && control.group != "tools" && control.group != "hidden") continue;
+            Column one{gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)};
+            append(one, control);
+            GtkWidget* to = control.group == "hidden" ? hidden : control.group == "tools" ? hand : control.kind == Control::BUTTON ? controls : looks;
+            if (control.kind == Control::LINES)
+            {
+                gtk_widget_set_vexpand(one.box, TRUE);
+                Entry& entry = entries.at(control.name);
+                if (GtkWidget* label = gtk_widget_get_first_child(entry.row); GTK_IS_LABEL(label)) gtk_widget_set_visible(label, FALSE);
+                if (entry.lines.get() == script) dock->add("script", pane_name("script"), one.box, "left");
+                else gtk_box_append(GTK_BOX(hidden), one.box);
+                continue;
+            }
+            if (control.kind != Control::BUTTON) if (GtkWidget* label = gtk_widget_get_first_child(entries.at(control.name).row); GTK_IS_LABEL(label)) gtk_widget_set_visible(label, FALSE);
+            gtk_box_append(GTK_BOX(to), one.box);
+        }
+        gtk_widget_set_visible(hidden, FALSE);
+        const bool settings = std::any_of(options.controls.begin(), options.controls.end(), [&](const Control& c) { return !elsewhere(c); });
+        if (settings) dock->add("settings", pane_name("settings"), options.groups.empty() ? build_panel() : build_steps(), "left");
+        gtk_widget_set_vexpand(over, TRUE), gtk_widget_set_hexpand(over, TRUE);
+        gtk_widget_set_size_request(over, 220, 160);
+        gtk_widget_add_css_class(hand, "m00nny-hand");
+        for (GtkWidget* w : {hand, over}) gtk_box_append(GTK_BOX(beside), w);
+        for (GtkWidget* w : {looks, action_row, beside}) gtk_box_append(GTK_BOX(picture), w);
+        dock->add("picture", pane_name("picture"), picture, "middle");
+        dock->add("curves", pane_name("curves"), plot, "below");
+        std::map<std::string, std::string> words;
+        for (const auto& [name, word] : options.panes) words[name] = word;
+        dock->owner(GTK_WINDOW(window), words);
+        dock->sizes(options.panel > 0 ? options.panel : PANEL_WIDTH, PANEL_WIDTH, PLOT_HEIGHT + 34);
+        dock->changed = [this] { if (owner && owner->on_event) guard([&] { owner->on_event("layout", "", 0); }); };
+        gtk_box_append(GTK_BOX(all), menus.bar);
+        for (GtkWidget* w : {row, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), dock->widget(), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), status_label, hidden}) gtk_box_append(GTK_BOX(all), w);
+        gtk_window_set_child(GTK_WINDOW(window), all);
+        GtkEventController* keys = gtk_event_controller_key_new();          // what nothing else took
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_BUBBLE);
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType with, State* state) -> gboolean
+        {
+            GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(state->window));
+            if (focus && (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT(focus) || GTK_IS_TEXT_VIEW(focus))) return FALSE;
+            bool taken = false;
+            if (state->owner && state->owner->on_event) state->guard([&] { taken = state->owner->on_event("key", named(key, with), 1); });
+            return taken;
+        }), this);
+        gtk_widget_add_controller(window, keys);
+    }
+
+    std::string pane_name(const std::string& name) const
+    {
+        for (const auto& [one, word] : options.panes) if (one == name) return word;
+        return name;
+    }
+
+    void restyle()
+    {
+        char size[32];
+        std::snprintf(size, sizeof size, "%.1fpt", letters);
+        const std::string css = "button.m00nny-tile { padding: 3px 1px; } .m00nny-tools button, .m00nny-hand button { padding: 3px 5px; min-height: 0; }"
+            " .m00nny-tools { padding: 3px 8px; } .m00nny-hand flowboxchild { padding: 1px; } .m00nny-small { padding: 1px 6px; min-height: 0; min-width: 0; }"
+            " .m00nny-tab { border-bottom: 2px solid transparent; } .m00nny-here { border-bottom-color: #2a5da8; } .m00nny-here button { font-weight: bold; }"
+            " .m00nny-side { padding: 4px; } .m00nny-side row { padding: 1px 2px; } .m00nny-find { padding: 4px; } .m00nny-hint { padding: 3px 8px; font-size: 9.5pt; } .m00nny-wrong { color: #b3261e; }"
+            " .m00nny-book > header > tabs > tab { padding: 3px 12px; } textview.m00nny-script { font-size: " + std::string(size) + "; }";
+        gtk_css_provider_load_from_data(style, css.c_str(), -1);            // load_from_string is of GTK 4.12
+    }
+
+    void set_tools(const std::vector<ToolButton>& all)
+    {
+        if (!tool_row) return;
+        while (GtkWidget* child = gtk_widget_get_first_child(tool_row)) gtk_box_remove(GTK_BOX(tool_row), child);
+        for (const ToolButton& one : all)
+        {
+            if (one.id.empty()) { gtk_box_append(GTK_BOX(tool_row), gtk_separator_new(GTK_ORIENTATION_VERTICAL)); continue; }
+            GtkWidget *button = gtk_button_new(), *inside = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4), *area = gtk_drawing_area_new(), *name = gtk_label_new(one.label.c_str());
+            tool_glyphs[one.id] = one.strokes;
+            gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 20), gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 20);
+            gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), [](GtkDrawingArea* a, cairo_t* cr, int w, int h, gpointer data)
+                { draw_strokes(GTK_WIDGET(a), cr, w, h, *static_cast<const std::vector<Stroke>*>(data)); }, &tool_glyphs[one.id], nullptr);
+            gtk_box_append(GTK_BOX(inside), area);
+            gtk_box_append(GTK_BOX(inside), name);
+            gtk_widget_set_visible(name, worded);
+            names.push_back(name);
+            gtk_button_set_child(GTK_BUTTON(button), inside);
+            gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
+            gtk_widget_set_focus_on_click(button, FALSE);
+            gtk_widget_set_tooltip_text(button, one.help.c_str());
+            g_object_set_data_full(G_OBJECT(button), "id", g_strdup(one.id.c_str()), g_free);
+            g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* b, State* state)
+                { if (state->menus.chosen) state->menus.chosen(std::string(static_cast<const char*>(g_object_get_data(G_OBJECT(b), "id")))); }), this);
+            gtk_box_append(GTK_BOX(tool_row), button);
+        }
+    }
+
+    // what moves when it is told to: a button for each, with its key and where it is now
+    void set_actions(const std::vector<ActionButton>& all)
+    {
+        if (!action_row) return;
+        GtkWidget* child = gtk_widget_get_first_child(action_row);
+        bool same = true;                       // the same ones as before only say something else: a button that is being pressed stays
+        std::size_t i = 0;
+        for (GtkWidget* one = child; one && same; one = gtk_widget_get_next_sibling(one), i++)
+            same = i < all.size() && all[i].id == static_cast<const char*>(g_object_get_data(G_OBJECT(one), "id"));
+        if (!same || i != all.size())
+        {
+            while (GtkWidget* one = gtk_widget_get_first_child(action_row)) gtk_flow_box_remove(GTK_FLOW_BOX(action_row), one);
+            for (const ActionButton& one : all)
+            {
+                GtkWidget* button = gtk_button_new_with_label("");
+                gtk_widget_set_focus_on_click(button, FALSE);
+                gtk_flow_box_append(GTK_FLOW_BOX(action_row), button);
+                GtkWidget* row = gtk_widget_get_parent(button);
+                gtk_widget_set_focusable(row, FALSE);
+                g_object_set_data_full(G_OBJECT(row), "id", g_strdup(one.id.c_str()), g_free);
+                g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* b, State* state)
+                {
+                    const std::string id = static_cast<const char*>(g_object_get_data(G_OBJECT(gtk_widget_get_parent(GTK_WIDGET(b))), "id"));
+                    if (state->owner && state->owner->on_event) state->guard([&] { state->owner->on_event("action", id, 0); });
+                }), this);
+            }
+        }
+        child = gtk_widget_get_first_child(action_row);
+        for (const ActionButton& one : all)
+        {
+            GtkWidget* button = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(child));
+            gtk_button_set_label(GTK_BUTTON(button), one.label.c_str());
+            if (one.on) gtk_widget_add_css_class(button, "suggested-action");
+            else gtk_widget_remove_css_class(button, "suggested-action");
+            child = gtk_widget_get_next_sibling(child);
+        }
+        gtk_widget_set_visible(action_row, !all.empty());
+    }
+
+    void look(bool words, double size)
+    {
+        worded = words, letters = std::clamp(size, 6.0, 32.0);
+        for (const auto& [name, entry] : entries)
+            for (GtkWidget* tile : entry.tiles) gtk_widget_set_visible(gtk_widget_get_last_child(gtk_button_get_child(GTK_BUTTON(tile))), words);
+        for (GtkWidget* one = tool_row ? gtk_widget_get_first_child(tool_row) : nullptr; one; one = gtk_widget_get_next_sibling(one))
+            if (GTK_IS_BUTTON(one)) gtk_widget_set_visible(gtk_widget_get_last_child(gtk_button_get_child(GTK_BUTTON(one))), words);
+        restyle();
+    }
+
+    void ask_path(const std::string& kind, const std::string& title, const std::string& start)
+    {
+        struct Asked { std::shared_ptr<State> state; std::string kind; };
+        GtkFileDialog* dialog = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dialog, title.c_str());
+        const std::unique_ptr<GFile, Unref> at(start.empty() ? nullptr : g_file_new_for_path(start.c_str()));
+        auto* asked = new Asked{shared_from_this(), kind};
+        const auto done = [](GObject* source, GAsyncResult* result, gpointer data)
+        {
+            const std::unique_ptr<Asked> a(static_cast<Asked*>(data));
+            const bool folder = a->kind == "folder";
+            const std::unique_ptr<GFile, Unref> file((folder ? gtk_file_dialog_select_folder_finish : gtk_file_dialog_save_finish)(GTK_FILE_DIALOG(source), result, nullptr));
+            const std::unique_ptr<char, Free> path(file ? g_file_get_path(file.get()) : nullptr);
+            State& state = *a->state;
+            if (path && state.window && state.owner && state.owner->on_event) state.guard([&] { state.owner->on_event(a->kind, path.get(), 0); });
+        };
+        if (kind == "folder")
+        {
+            if (at) gtk_file_dialog_set_initial_folder(dialog, at.get());
+            gtk_file_dialog_select_folder(dialog, GTK_WINDOW(window), nullptr, done, asked);
+        }
+        else
+        {
+            if (at) gtk_file_dialog_set_initial_file(dialog, at.get());
+            gtk_file_dialog_save(dialog, GTK_WINDOW(window), nullptr, done, asked);
+        }
+        g_object_unref(dialog);
+    }
+
+    void question(const std::string& id, const std::string& text, const std::string& detail, const std::vector<std::string>& answers)
+    {
+        struct Asked { std::shared_ptr<State> state; std::string id; };
+        GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", text.c_str());
+        gtk_alert_dialog_set_detail(dialog, detail.c_str());
+        std::vector<const char*> all;
+        for (const std::string& one : answers) all.push_back(one.c_str());
+        all.push_back(nullptr);
+        gtk_alert_dialog_set_buttons(dialog, all.data());
+        gtk_alert_dialog_set_cancel_button(dialog, static_cast<int>(answers.size()) - 1);
+        gtk_alert_dialog_choose(dialog, GTK_WINDOW(window), nullptr, [](GObject* source, GAsyncResult* result, gpointer data)
+        {
+            const std::unique_ptr<Asked> a(static_cast<Asked*>(data));
+            const int which = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, nullptr);
+            State& state = *a->state;
+            if (state.window && state.owner && state.owner->on_event) state.guard([&] { state.owner->on_event("answer", a->id, which); });
+        }, new Asked{shared_from_this(), id});
+        g_object_unref(dialog);
+    }
+
     bool known(const std::string& group) const
     {
         return std::any_of(options.groups.begin(), options.groups.end(), [&](const Group& g) { return g.name == group; });
@@ -1069,10 +1236,9 @@ struct Window::State : std::enable_shared_from_this<Window::State>
 
     void build()
     {
-        GtkCssProvider* style = gtk_css_provider_new();
-        gtk_css_provider_load_from_data(style, "button.m00nny-tile { padding: 3px 1px; }", -1);      // load_from_string is of GTK 4.12
+        style = gtk_css_provider_new();
+        restyle();
         gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-        g_object_unref(style);
         window = gtk_window_new();
         gtk_window_set_title(GTK_WINDOW(window), options.title.c_str());
         gtk_window_set_default_size(GTK_WINDOW(window), options.width, options.height);
@@ -1102,6 +1268,12 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         gtk_widget_set_margin_top(status_label, 6);
         gtk_widget_set_margin_bottom(status_label, 8);
 
+        if (options.desk)
+        {
+            GtkWidget *over = build_over(), *plot = build_plot();
+            build_desk(over, plot);
+            return take_files();
+        }
         GtkWidget* shown = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         if (!options.groups.empty())
             if (GtkWidget* bar = build_bar()) gtk_box_append(GTK_BOX(shown), bar);
@@ -1135,7 +1307,14 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         if (settle) g_source_remove(settle);
         settle = 0;
         set_turn(0);
-        gtk_window_destroy(GTK_WINDOW(window));
+        for (auto& [name, entry] : entries) if (entry.lines) entry.lines->dispose();
+        menus.dispose();
+        GtkWidget* gone = window;
+        if (dock) dock->dispose();
+        gtk_window_destroy(GTK_WINDOW(gone));
+        dock.reset();
+        if (style) g_object_unref(std::exchange(style, nullptr));
+        script = nullptr, tool_row = action_row = nullptr;
         window = field_area = field_text = plot_area = plot_text = status_label = steps = pages = nullptr;
         entries.clear(), summaries.clear(), step_rows.clear();
     }
@@ -1233,14 +1412,14 @@ void Window::mark(const std::string& name, long first, long last)
     state->post([name, first, last](State& s)
     {
         const auto found = s.entries.find(name);
-        if (found != s.entries.end() && found->second.lines) State::mark(GTK_TEXT_VIEW(found->second.lines), first, last);
+        if (found != s.entries.end() && found->second.lines) found->second.lines->mark(found->second.lines->main(), first, last);
     });
 }
 
 std::string Window::text(const std::string& name) const
 {
     const auto found = state->entries.find(name);
-    return found == state->entries.end() || !found->second.lines ? std::string() : State::lines_of(found->second);
+    return found == state->entries.end() || !found->second.lines ? std::string() : found->second.lines->read(found->second.lines->main());
 }
 
 std::string Window::held() const { return state->held; }
@@ -1260,6 +1439,8 @@ void Window::curves(std::vector<Curve> curves)
 }
 
 void Window::marker(std::optional<double> x) { state->post([x](State& s) { s.plot.marker = x; s.redraw_plot(); }); }
+
+void Window::fault(std::string text) { state->post([text = std::move(text)](State& s) { s.fail(text); }); }
 
 void Window::status(std::string text)
 {
@@ -1306,6 +1487,132 @@ void Window::axes(std::string x_label, std::string y_label)
 void Window::step(const std::string& group) { state->post([group](State& s) { if (s.pages) s.choose(group); }); }
 
 void Window::save(std::string path) { state->post([path = std::move(path)](State& s) { s.save(path); }); }
+
+void Window::menus(std::vector<MenuItem> all)
+{
+    state->post([=](State& s) { if (s.menus.bar) s.menus.set(s.window, all); });
+}
+
+void Window::tick(const std::string& id, bool on)
+{
+    state->post([=](State& s) { s.menus.tick(id, on); });
+}
+
+void Window::tools(std::vector<ToolButton> all)
+{
+    state->post([=](State& s) { s.set_tools(all); });
+}
+
+void Window::actions(std::vector<ActionButton> all)
+{
+    state->post([=](State& s) { s.set_actions(all); });
+}
+
+void Window::arrange(std::string layout)
+{
+    state->post([=](State& s) { if (s.dock) s.dock->arrange(layout); });
+}
+
+void Window::letters(bool words, double size)
+{
+    state->post([=](State& s) { s.look(words, size); });
+}
+
+void Window::ask(std::string kind, std::string title, std::string start)
+{
+    state->post([=](State& s) { s.ask_path(kind, title, start); });
+}
+
+void Window::question(std::string id, std::string text, std::string detail, std::vector<std::string> answers)
+{
+    state->post([=](State& s) { s.question(id, text, detail, answers); });
+}
+
+void Window::open(std::string key, std::string title, std::string text)
+{
+    state->deliver(key, text, [=](State& s) { if (s.script) s.script->open(key, title, text); });
+}
+
+void Window::close(std::string key)
+{
+    state->post([=](State& s) { if (s.script) s.script->close(key); });
+}
+
+void Window::show(std::string key)
+{
+    state->post([=](State& s) { if (s.script) s.script->show(key); });
+}
+
+void Window::title(std::string key, std::string title, bool changed, bool main)
+{
+    state->post([=](State& s) { if (s.script) s.script->title(key, title, changed, main); });
+}
+
+void Window::write_file(std::string key, std::string text)
+{
+    state->deliver(key, text, [=](State& s) { if (s.script) s.script->write(key, text); });
+}
+
+void Window::problems(std::string key, std::vector<Problem> all)
+{
+    state->post([=](State& s) { if (s.script) s.script->problems(key, all); });
+}
+
+void Window::offer(long from, std::vector<Offer> all)
+{
+    state->post([=](State& s) { if (s.script) s.script->offer(from, all); });
+}
+
+void Window::hint(std::string markup, std::string wrong)
+{
+    state->post([=](State& s) { if (s.script) s.script->hint(markup, wrong); });
+}
+
+void Window::words(std::vector<std::string> all)
+{
+    state->post([=](State& s) { if (s.script) s.script->words(all); });
+}
+
+void Window::parts(std::vector<Part> all)
+{
+    state->post([=](State& s) { if (s.script) s.script->parts(all); });
+}
+
+void Window::files(std::vector<Part> all)
+{
+    state->post([=](State& s) { if (s.script) s.script->files(all); });
+}
+
+void Window::side(bool on)
+{
+    state->post([=](State& s) { if (s.script) s.script->side(on); });
+}
+
+void Window::point(std::string key, long line, long column)
+{
+    state->post([=](State& s) { if (s.dock) s.dock->front("script"); if (s.script) s.script->go(key, line, column); });
+}
+
+void Window::act(std::string what)
+{
+    state->post([=](State& s) { if (what == "field") gtk_widget_grab_focus(s.field_text); else if (s.script) s.script->act(what); });
+}
+
+void Window::say(std::vector<std::pair<std::string, std::string>> texts)
+{
+    state->post([=](State& s) { if (s.script) s.script->say({texts.begin(), texts.end()}); });
+}
+
+std::string Window::layout() const { return state->dock ? state->dock->layout() : std::string(); }
+std::string Window::read(const std::string& key) const
+{
+    {
+        std::lock_guard<std::mutex> lock(state->text_mutex);
+        if (const auto one = state->on_way.find(key); one != state->on_way.end()) return one->second.second;
+    }
+    return state->script ? state->script->read(key) : std::string();
+}
+std::string Window::shown() const { return state->script ? state->script->shown() : std::string(); }
 
 void Window::submit(const std::string& worker, std::function<void()> work)
 {
@@ -1355,12 +1662,39 @@ void Window::turning(double) {}
 void Window::curves(std::vector<Curve>) {}
 void Window::marker(std::optional<double>) {}
 void Window::status(std::string) {}
+void Window::fault(std::string) {}
 void Window::set(const std::string&, Value, bool) {}
 void Window::show_only(std::vector<std::string>) {}
 void Window::summary(const std::string&, std::string) {}
 void Window::axes(std::string, std::string) {}
 void Window::step(const std::string&) {}
 void Window::save(std::string) {}
+void Window::menus(std::vector<MenuItem>) {}
+void Window::tick(const std::string&, bool) {}
+void Window::tools(std::vector<ToolButton>) {}
+void Window::actions(std::vector<ActionButton>) {}
+void Window::arrange(std::string) {}
+std::string Window::layout() const { return {}; }
+void Window::letters(bool, double) {}
+void Window::ask(std::string, std::string, std::string) {}
+void Window::question(std::string, std::string, std::string, std::vector<std::string>) {}
+void Window::open(std::string, std::string, std::string) {}
+void Window::close(std::string) {}
+void Window::show(std::string) {}
+void Window::title(std::string, std::string, bool, bool) {}
+std::string Window::read(const std::string&) const { return {}; }
+std::string Window::shown() const { return {}; }
+void Window::write_file(std::string, std::string) {}
+void Window::problems(std::string, std::vector<Problem>) {}
+void Window::offer(long, std::vector<Offer>) {}
+void Window::hint(std::string, std::string) {}
+void Window::words(std::vector<std::string>) {}
+void Window::parts(std::vector<Part>) {}
+void Window::files(std::vector<Part>) {}
+void Window::side(bool) {}
+void Window::point(std::string, long, long) {}
+void Window::act(std::string) {}
+void Window::say(std::vector<std::pair<std::string, std::string>>) {}
 void Window::submit(const std::string&, std::function<void()>) {}
 std::string Window::status() const { return {}; }
 std::string Window::trouble() const { return {}; }

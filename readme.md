@@ -31,6 +31,7 @@ C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러
 | `util.imagefile`, `videofile`, `audiofile`, `arrayfile` | 파일을 NumPy 배열이나 텐서로 읽는다. 증강은 `util.augmentation` |
 | `system` | 로그(`log`), 스레드 작업(`task_pool`), 폴더 나무(`path_tree`), TLS 통신(`channel`) |
 | `util.native_build`, `device/` | 다른 저장소의 C++ 확장을 import 할 때 빌드한다 |
+| `[ml]` `algorithm` | k-평균, t-SNE, 브라운 경로(`Brownian`) |
 | `[ml]` `torch`, `datasets`, `util.dataloader` | 학습 뼈대, LoRA · 연속 학습, 분산 · 양자화, 추론 서버, 데이터셋 |
 
 ## 창 하나
@@ -103,9 +104,39 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 - 단위: 설정은 `param(unit="µm")`, 색은 `View(unit="V")`, 자는 `unit()`, 곡선의 축은 `axes()`. 누른 자리는 `clicked`.
 - 장면이 "어디부터 어디까지 무엇" 인 스크립트면 `simulator.deck.Deck` 을 이어 만든다: `size`, `region`, `circle`, `polygon`, `cylinder`, `drawing`, `tilt` 와 틀린 줄 찾기, 그림 위에서 끈 것을 스크립트 한 줄로 바꾸기가 들어 있다. 이름표는 `labels`.
 - 그런 장면에 도구 `select` 를 두면 그림 위의 것을 고르고 끌어 옮기고 늘이고 돌리고 복제한다(`simulator.hand`). 고치는 것은 언제나 스크립트의 수이고(`simulator.edit.Editor`), 식으로 적은 자리에는 옮긴 만큼을 더한다: `5*i - 10` → `5*i - 8`.
+- 자기 말의 설명은 `HELP = {"wind": Help('wind(‹200›)', "들어오는 바람", ..)}` 와 `tell(이름)` 이다. 자동완성, 인자 설명, 넣기 메뉴가 여기서 나온다. 모두 있어야 하는 것은 아니다.
+- 움직이는 부품은 `WORDS` 에 `action` 을 더하고, `push(state, scene, name)` 에서 `simulator.action.Motion` 을 누르고, `motion` 으로 돌려준다. 단추와 키는 창이 만든다.
 - 등고선 같은 그림 위의 선은 `outlines` 가 `simulator.lines` 로 만든다.
 - 곡선이 그림과 함께 나오면 `curves`, 따로 오래 걸리면 `trace` 를 쓴다. 흐르는 알갱이는 `flow`, 곡선을 눌렀을 때는 `picked`.
 - `simulator.trial` 의 `use(프로그램, 설정, 사용자)` 는 보이지 않는 화면에서 창을 써 본다.
+
+## 창
+
+창은 판 넷(스크립트, 설정, 그림, 곡선)과 메뉴, 도구줄로 되어 있다. 판의 탭을 끌거나 오른쪽 단추로 눌러 왼쪽 · 오른쪽 · 아래로 옮기고, 따로 떼어 창으로 띄우고, 숨긴다. 배치, 열려 있던 파일, 저장하지 않은 글은 다음에 켤 때 그대로 돌아온다(`~/.config/m00nny`, 바꾸려면 `M00NNY_STATE`).
+
+### 스크립트 쓰기
+
+| | |
+| --- | --- |
+| 무엇을 쓸 수 있나 | **넣기** 메뉴에 모든 말이 설명과 함께 있다. 고르면 채울 자리가 있는 한 줄이 들어오고 Tab 으로 다음 자리에 간다. 쓰는 중에는 Ctrl+Space 가 그 자리에 올 수 있는 말 · 재료 · 이름을 보이고, 아래 줄이 지금 쓰는 인자를 짚는다 |
+| 틀린 곳 | 실행하지 않아도 줄 번호 옆이 빨개지고 아래에 까닭이 나온다 |
+| 나눠 쓰기 | `from posts import ring` 이나 `import posts`: 옆에 있는 `posts.py` 를 가져온다. 그 안에서도 `region` 같은 말을 그대로 쓴다. 탭에 열려 있으면 저장하지 않은 글이 쓰인다 |
+| 통째로 놓기 | `place("block.py", at=(4, 1))`: 다른 스크립트가 만든 것을 그만큼 옮겨 놓는다. 그 파일의 `size` 는 무시된다 |
+| 조각 | `# %% 이름` 줄부터 다음 `# %%` 까지. 왼쪽 목록에서 끄고(`# %% [off] 이름`), 접고, **파일 → 조각을 파일로 내보내기** 로 떼어 낸다. 떼어 낸 자리에는 가져오는 줄이 남는다 |
+| 실행 | Ctrl+Enter, F5. `size` 가 없는 파일(모듈)에서 누르면 ▶ 표시된 파일이 실행된다. **실행 → 쓰는 대로 실행** 을 켜면 맞는 글이 될 때마다 돈다 |
+
+### 값을 바꿔 가며 그래프로
+
+```python
+h = sweep("높이", 2, 14, 13, unit="µm")                       # 어디부터, 어디까지, 몇 개. 목록 [2, 4, 8] 이나 log=True 도 된다
+gap = sweep("오목 깊이", [0.1, 0.3, 0.45], unit="µm")          # 둘째 것은 값마다 선 하나
+measure("charge")                                              # 프로그램이 아는 값. 적지 않으면 알아서 하나를 고른다
+measure("끝 바로 위", lambda s: s.field(0.45, h + 0.1), unit="V/µm")     # 내가 정하는 값
+```
+
+`h` 를 그냥 수처럼 쓰면 된다. 곡선 판이 이 그래프로 바뀌고, 한 점이 풀릴 때마다 이어진다. 그래프를 누르면 그 값의 그림이 위에 나온다. 단위가 다른 것을 함께 재면 각각 가장 큰 값에 대한 비로 그리고 그 값을 이름 옆에 적는다. 풀리지 않는 값은 건너뛰고 몇 개인지 축에 적는다. **파일 → 곡선을 CSV 로 내보내기**, 또는 창 없이 `--table a.csv`.
+
+스크립트는 그냥 실행되는 파이썬이다. 모르는 사람의 파일은 읽어 보고 연다. 틀린 곳을 찾느라 쓰는 동안에도 실행된다.
 
 ## 환경 변수
 
@@ -113,12 +144,13 @@ sys.exit(Ripple().main())                               # 창, 또는 --picture 
 | --- | --- |
 | `M00NNY_DEVICE` | `waves` 와 `blocks` 를 돌릴 곳: `cpu`, `opencl`, `cuda` |
 | `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
+| `M00NNY_STATE` | 창이 배치와 열린 파일을 적어 두는 폴더. 비우면 아무것도 적지 않는다 |
 | `LIBM00NNY_SKIP_NATIVE=1` | torch 가 있어도 CUDA 라이브러리를 빌드하지 않는다(macOS, AMD, CPU) |
 | `LIBM00NNY_FORCE_REBUILD=1` | C++ 부분을 다시 빌드한다 |
 | `LIBM00NNY_LOG_LEVEL`, `LIBM00NNY_LOG_PATH` | 로그의 수준과 파일 |
 
 ## 이것을 쓰는 저장소
 
-[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.6.0` 을 올린 뒤 `uv sync` 를 한다.
+[flowfield](https://github.com/moonjunyyy/fluidflow)(유체), [wavefield](https://github.com/moonjunyyy/wavefield)(파동). 둘 다 `simulator` 의 구현이다. 둘은 이 저장소의 가지가 아니라 **태그**를 받는다. 새 기능이 필요한 변경은 여기서 판을 올려 태그를 붙이고([changelog.md](changelog.md)), 그쪽 `pyproject.toml` 의 `@v1.8.0` 을 올린 뒤 `uv sync` 를 한다.
 
 시험은 `python -m pytest tests`. Python C API 메모는 [docs/python-c-api.md](docs/python-c-api.md).
