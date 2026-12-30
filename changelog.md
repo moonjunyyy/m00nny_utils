@@ -5,17 +5,18 @@
 
 ## 1.8.0
 
+- `simulator.sweep`: 스크립트의 수 하나가 값을 바꿔 가며 계산되고(`h = sweep("높이", 2, 10, 9)`), 잰 값(`measure`)이 곡선 판에 그래프로 나온다. 두 번째 sweep 은 값마다 선 하나. 그래프를 누르면 그 값의 그림이 나온다. 프로그램은 `MEASURES`, `measures`, `probe` 로 잴 것을 내고 `graph` 설정에 `"sweep"` 을 둔다.
+- 고침: 창의 글을 다른 스레드에서 읽을 때 글이 바뀌는 중이면 멈추던 것.
+
+## 1.7.0
+
 - 편집기(`gui/csrc/editor`): 줄 번호, 자동완성, 채울 자리가 있는 줄, 쓰는 중의 인자 설명, 틀린 줄, 찾기 · 바꾸기, 접기, 탭. 새 의존성은 없다.
 - 창(`gui/csrc/desk`): 메뉴, 도구줄, 옮기고 떼어 내고 숨기는 판. `Window(desk=True)`. 배치와 열린 파일을 기억한다(`simulator.desk`, `M00NNY_STATE`).
 - `simulator.modules`: 스크립트가 옆의 스크립트를 `import` 한다. `place("파일", at=)`. `simulator.parts`: `# %%` 조각을 끄고, 파일로 떼어 낸다.
 - `simulator.action`: `action(이름, key="f", turn=-30, move=.., over=80, about=.., at=..)`. 키나 단추로 움직이고 다시 누르면 돌아온다. 시간에 따라 가는 프로그램이 `push` · `motion` 으로 받는다.
 - `simulator.help`: 프로그램이 자기 말을 `HELP` 와 `tell` 로 설명한다.
-- `simulator.sweep`: 스크립트의 수 하나가 값을 바꿔 가며 계산되고(`h = sweep("높이", 2, 10, 9)`), 잰 값(`measure`)이 곡선 판에 그래프로 나온다. 두 번째 sweep 은 값마다 선 하나. 그래프를 누르면 그 값의 그림이 나온다. 프로그램은 `MEASURES`, `measures`, `probe` 로 잴 것을 내고 `graph` 설정에 `"sweep"` 을 둔다.
 - 고침: 1.6.0 에서 `Simulator.above` 가 빠져 있었다. 이것을 스스로 만들지 않은 프로그램(flowfield)은 그림을 누를 때마다 `AttributeError` 를 터미널에 쏟았고 그림에서 고치기가 되지 않았다.
 - 고침: 프로그램의 잘못은 상태 줄에 남고, 같은 것은 터미널에 한 번만 나온다. Ctrl+C 는 조용히 끝난다.
-
-## 1.7.0
-
 - `algorithm.Brownian` (`[ml]`, C++): 본 자리를 기억하는 브라운 경로. 아무 순서로나 본다: 아는 자리 뒤는 걸음이고, 아는 두 자리 사이는 다리이며, 본 자리는 다시 봐도 같다. 경로마다 제 시각을 갖는 여러 경로를 한꺼번에, 여러 시각을 한꺼번에 뽑는다. 원소마다의 표준편차(`std`), 정해 둔 상태(`pin`), `torch.Generator`.
 
 ## 1.6.0
