@@ -31,6 +31,7 @@ C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러
 | `util.imagefile`, `videofile`, `audiofile`, `arrayfile` | 파일을 NumPy 배열이나 텐서로 읽는다. 증강은 `util.augmentation` |
 | `system` | 로그(`log`), 스레드 작업(`task_pool`), 폴더 나무(`path_tree`), TLS 통신(`channel`) |
 | `util.native_build`, `device/` | 다른 저장소의 C++ 확장을 import 할 때 빌드한다 |
+| `[ml]` `algorithm` | k-평균, t-SNE, 브라운 경로(`Brownian`) |
 | `[ml]` `torch`, `datasets`, `util.dataloader` | 학습 뼈대, LoRA · 연속 학습, 분산 · 양자화, 추론 서버, 데이터셋 |
 
 ## 창 하나
