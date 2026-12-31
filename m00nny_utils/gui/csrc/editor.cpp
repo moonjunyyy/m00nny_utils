@@ -1159,6 +1159,7 @@ void Editor::build()
     gtk_widget_set_hexpand(scroll, TRUE);
     gtk_widget_set_size_request(scroll, 200, 120);
     g_signal_connect_swapped(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), "value-changed", G_CALLBACK(gtk_widget_queue_draw), gutter);
+    g_signal_connect_swapped(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), "changed", G_CALLBACK(gtk_widget_queue_draw), gutter);         // long lines were laid out anew
 
     tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     GtkWidget* row = gtk_scrolled_window_new();
