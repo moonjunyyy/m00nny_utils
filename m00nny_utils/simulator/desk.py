@@ -8,6 +8,7 @@ import os
 import re
 import time
 
+from ..util import devices
 from ..util.words import keys, say
 from . import glyphs, look, modules, parts
 from .action import label
@@ -18,7 +19,7 @@ RECENT = 10
 PANES = [("model", say("Model", "모델")), ("script", say("Script", "스크립트")), ("settings", say("Settings", "설정")), ("picture", say("Picture", "그림")), ("curves", say("Curves", "곡선")), ("log", say("Log", "기록"))]
 PLACES = [("left", say("To the left", "왼쪽으로")), ("right", say("To the right", "오른쪽으로")), ("above", say("Above", "위로")), ("below", say("Below", "아래로")), ("middle", say("Behind the picture", "그림과 겹치게")),
           ("sub", say("A window within this one", "창 안의 작은 창으로")), ("float", say("A window of its own", "따로 뜬 창으로")), ("away", say("Put away", "감추기"))]
-USUAL = {"words": True, "letters": 10.5, "side": True, "live": False, "theme": "system", "face": "", "script face": "", "vim": False}
+USUAL = {"words": True, "letters": 10.5, "side": True, "live": False, "theme": "system", "face": "", "script face": "", "vim": False, "device": "auto", "precision": "auto"}
 THEMES = [("system", say("As the system", "시스템 설정대로")), ("light", say("Light", "밝게")), ("dark", say("Dark", "어둡게"))]
 
 
@@ -107,6 +108,7 @@ class Desk:
             self._close("")
             self.main = self.main if self.main in self.files else next(iter(self.files))
             self.show(self.shown if self.shown in self.files else self.main)
+        self.where()
         _w.letters(self.set["words"], self.set["letters"])
         self.dress()
         self.set["vim"] and _w.act("vim on")
@@ -136,6 +138,11 @@ class Desk:
             self._kept = _now
         except OSError as _error:
             self.window.status(str(_error))
+
+    def where(self):
+        """Tells the solvers what was chosen in the menu, or, before that, on the command line."""
+        self.set |= {_k: _v for _k, _v in self.window.simulator.where.items() if _v}
+        devices.want(self.set["device"], self.set["precision"])
 
     def dress(self):
         """The theme and the letters of the window."""
@@ -566,7 +573,9 @@ class Desk:
                                        ("faces", say("The usual ones", "기본으로"))]),
                  ("larger", say("Larger letters", "글자 크게"), "<Control>plus"), ("smaller", say("Smaller letters", "글자 작게"), "<Control>minus")]
         _run = [("run", say("Run", "실행"), "F5"), *([("set:live", say("Run while I write", "쓰는 대로 실행"), "", _tick(self.set["live"]))] if _script else []),
-                *(("press:" + _p.name, _p.label) for _p in _w._infos.values() if _p.button and _p.group == "bar")]
+                *(("press:" + _p.name, _p.label) for _p in _w._infos.values() if _p.button and _p.group == "bar"), None,
+                (say("Reckon on", "계산하는 곳"), [(f"device:{_k}", _l, "", _tick(self.set["device"] == _k)) for _k, _l in devices.places()]),
+                (say("Digits", "정밀도"), [(f"precision:{_k}", _l, "", _tick(self.set["precision"] == _k)) for _k, _l in devices.digits()])]
         _all = [(say("File", "파일"), _file), (say("Edit", "편집"), _edit), (say("View", "보기"), _view)]
         if _script:
             _all.append((say("Insert", "넣기"), [*((f"put:{_n}", f"{_n}   {self.help.help[_n].text}") for _n in self.help.words if _n in self.help.help), None,
@@ -632,6 +641,14 @@ class Desk:
                 _w.tick("theme:" + _k, _k == _of)
             self.dress()
             self.keep()
+        elif _what in ("device", "precision"):  # the solvers find it out for themselves, and what is there is reckoned on there
+            self.set[_what] = _of
+            self.window.simulator.where = {}    # from here on the menu counts
+            for _k, _ in devices.places() if _what == "device" else devices.digits():
+                _w.tick(f"{_what}:{_k}", _k == _of)
+            self.where()
+            self.keep()
+            _w.again()
         elif _what in ("face", "script_face"):
             _kind = _what.replace("_", " ")
             _w.ask(_kind, say("Font of the window", "화면 글꼴") if _what == "face" else say("Font of the script", "스크립트 글꼴"), self.set[_kind])

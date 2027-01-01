@@ -10,7 +10,7 @@ from m00nny_utils.waves.outgoing import outgoing  # noqa: E402
 
 MOST, BEGIN, CUTOFF = 6, .2, 14
 ORDERS = np.arange(-MOST, MOST + 1)
-CARDS = {_kind: _name for _kind, _name, _ in native.devices()}
+CARDS = {_kind: _name for _kind, _name, *_ in native.devices()}
 
 
 @pytest.fixture(scope="module")

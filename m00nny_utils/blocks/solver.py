@@ -6,11 +6,12 @@
 The work is C++ (csrc/): vector instructions on the processor, or kernels on a card by OpenCL or CUDA. Any number of
 solutions may run at once in threads; none holds the GIL.
 """
-import os
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..util import devices as devices_
+from ..util.words import say
 from .native import native
 
 
@@ -42,15 +43,16 @@ class How:
 
 def devices():
     """{kind: name} of the cards that can be asked for, beside "cpu"."""
-    return {_kind: _name for _kind, _name, _ in native.devices() if _name}
+    return {_kind: _name for _kind, _name, *_ in native.devices() if _name}
 
 
-def solve(factors, b, tolerance=1e-8, device=None, single=False, threads=1, restart=200, cycles=20):
+def solve(factors, b, tolerance=1e-8, device=None, single=None, threads=1, restart=200, cycles=20):
     """x of x - F1 F2 .. x = b, and How it went.
 
-    device: "cpu", "opencl", "cuda"; None: M00NNY_DEVICE, or the processor. single: the steps in 32-bit numbers, begun
+    device: "cpu", "opencl", "cuda"; None: as util.devices chooses. single: the steps in 32-bit numbers, begun
     again from what is left over in 64 bits until the tolerance is met: for cards slow in 64 bits."""
-    _device = device or os.environ.get("M00NNY_DEVICE", "cpu")
+    _on = devices_.choose(say("linear systems", "연립방정식"), len(b), 20_000, device=device, precision=None if single is None else "single" if single else "double")
+    _device, single = _on.device, _on.single
     _x, _steps, _cycles, _left = native.solve(tuple(_f._parts for _f in factors), np.ascontiguousarray(b, np.complex128), _device, single,
                                               threads, restart, cycles, tolerance)
     return np.frombuffer(_x, np.complex128), How(_steps, _cycles, _left, _device)

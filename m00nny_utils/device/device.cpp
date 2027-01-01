@@ -30,12 +30,13 @@ std::unique_ptr<Device> open(const std::string& name, bool single)
 std::vector<Found> devices()
 {
     std::vector<Found> all;
-    const struct { const char* kind; std::string (*name)(); } kinds[] = {{"opencl", opencl_name}, {"cuda", cuda_name}};
+    const struct { const char* kind; Found (*found)(); } kinds[] = {{"opencl", opencl_found}, {"cuda", cuda_found}};
     for (const auto& one : kinds)
     {
-        Found found{one.kind, "", ""};
-        try { found.name = one.name(); }
+        Found found;
+        try { found = one.found(); }
         catch (const std::exception& error) { found.why = error.what(); }
+        found.kind = one.kind;
         all.push_back(found);
     }
     return all;

@@ -30,6 +30,7 @@ C++ 부분은 **처음 import 할 때 한 번** 빌드된다. C++20 컴파일러
 | `blocks` | 조밀한 블록으로 된 큰 선형계를 GMRES 로 푼다 |
 | `util.imagefile`, `videofile`, `audiofile`, `arrayfile` | 파일을 NumPy 배열이나 텐서로 읽는다. 증강은 `util.augmentation` |
 | `system` | 로그(`log`), 스레드 작업(`task_pool`), 폴더 나무(`path_tree`), TLS 통신(`channel`) |
+| `util.devices` | 풀이마다 CPU 와 카드, 배정밀도와 단정밀도 가운데 고른다 |
 | `util.native_build`, `device/` | 다른 저장소의 C++ 확장을 import 할 때 빌드한다 |
 | `[ml]` `algorithm` | k-평균, t-SNE, 브라운 경로(`Brownian`) |
 | `[ml]` `torch`, `datasets`, `util.dataloader` | 학습 뼈대, LoRA · 연속 학습, 분산 · 양자화, 추론 서버, 데이터셋 |
@@ -148,7 +149,8 @@ measure("끝 바로 위", lambda s: s.field(0.45, h + 0.1), unit="V/µm")     # 
 
 | | |
 | --- | --- |
-| `M00NNY_DEVICE` | `waves` 와 `blocks` 를 돌릴 곳: `cpu`, `opencl`, `cuda` |
+| `M00NNY_DEVICE` | 풀이를 돌릴 곳: `auto`(기본), `cpu`, `cuda`, `opencl`. 창의 실행 메뉴와 `--device` 가 먼저다 |
+| `M00NNY_PRECISION` | 그 정밀도: `auto`(풀이마다 맞다고 확인한 것), `double`, `single`. 명령줄은 `--digits` |
 | `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
 | `M00NNY_STATE` | 창이 배치와 열린 파일을 적어 두는 폴더. 비우면 아무것도 적지 않는다 |
 | `M00NNY_PLAIN_DIALOGS=1` | GTK 의 파일 창 대신 경로를 적는 칸을 쓴다 |

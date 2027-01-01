@@ -44,18 +44,19 @@ public:
     virtual ~Device() = default;
     virtual std::unique_ptr<Buffer> buffer(std::size_t bytes) = 0;
     virtual void write(const Buffer& to, std::size_t offset, const void* from, std::size_t bytes) = 0;
-    virtual void read(const Buffer& from, void* to, std::size_t bytes) = 0;         // after all that was run before
+    virtual void read(const Buffer& from, std::size_t offset, void* to, std::size_t bytes) = 0;     // after all that was run before
+    void read(const Buffer& from, void* to, std::size_t bytes) { read(from, 0, to, bytes); }
     virtual void run(const char* kernel, std::int64_t count, const std::vector<Argument>& arguments) = 0;
 };
 
 // Each throws std::runtime_error when there is no such device, saying why.
 std::unique_ptr<Device> open_opencl(bool single);
 std::unique_ptr<Device> open_cuda(bool single);
-std::string opencl_name();
-std::string cuda_name();
 
 /* OpenCL and CUDA there are here, each by the name of its device or why there is none. */
-struct Found { std::string kind, name, why; };
+struct Found { std::string kind, name, why; bool card = false, doubles = false; };      // card: a graphics card, and not a processor by OpenCL's way; doubles: has 64-bit numbers
+Found opencl_found();
+Found cuda_found();
 std::vector<Found> devices();
 
 std::unique_ptr<Device> open(const std::string& name, bool single);     // "opencl", "cuda"
@@ -64,12 +65,13 @@ std::string cuda_ptx(bool single);     // by NVRTC alone: shows that they compil
 /* The kernels of the extension, which gives this: KERNEL_WORDS and its own text, one for both compilers. */
 extern const char* const KERNELS;
 
-/* What the text may use beside REAL (float, double), WIDE (REAL has 64 bits), KERNEL, GLOBAL and AT, the number of the
-   thread. A kernel's first argument is how many there are to be: threads past it (the last group is filled up) do nothing. */
+/* What the text may use beside REAL (float, double), WIDE (REAL has 64 bits), KERNEL, GLOBAL, FUNCTION (before what a kernel calls), R(0.5), a
+   number as REAL has it, and AT, the number of the thread. A kernel's first argument is how many there are to be: threads past it (the last group is filled up) do nothing. */
 #define KERNEL_WORDS R"(
 #if defined(__CUDACC__)
 #define KERNEL extern "C" __global__ void
 #define GLOBAL
+#define FUNCTION static __device__ inline
 #define AT ((long)blockIdx.x * blockDim.x + threadIdx.x)
 #else
 #pragma OPENCL FP_CONTRACT ON
@@ -78,8 +80,10 @@ extern const char* const KERNELS;
 #endif
 #define KERNEL __kernel void
 #define GLOBAL __global
+#define FUNCTION static inline
 #define AT ((long)get_global_id(0))
 #endif
+#define R(number) ((REAL)(number))
 )"
 
 /* A library found at run time. */

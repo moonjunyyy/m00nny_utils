@@ -29,6 +29,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from ..util import devices
 from ..util.params import add_arguments, describe, from_namespace, param  # noqa: F401
 from ..util.words import keys, say
 from . import files, glyphs
@@ -128,6 +129,7 @@ class Simulator:
     TOOLS = {"line": Tool(say("line", "선")), "circle": Tool(say("ball", "공")), "box": Tool(say("box", "상자")), "erase": Tool(say("erase", "지우기"))}
     Settings = None
     Scene = Scene
+    where = {}                                  # where its solvers work, as the command line said: {"device": .., "precision": ..}
     LOOKS = frozenset({"show", "tool"})         # settings that change what is seen, not what is computed
     FRESH = frozenset()                         # that ask for another beginning; after the others it goes on from where it is
     RESET = frozenset()                         # that an example begins with as they were at first, where it does not name them
@@ -448,10 +450,14 @@ class Simulator:
         _parser.add_argument("--picture", metavar="PNG", help="write the picture at the end to this file, without a window")
         _parser.add_argument("--table", metavar="CSV", help="write the curves to this file, without a window")
         _parser.add_argument("--pixels", type=int, default=800, help="width and height of the picture")
+        _parser.add_argument("--device", choices=devices.DEVICES, default=None, help="where the solvers work; auto: on a graphics card where that is worth it")
+        _parser.add_argument("--digits", choices=devices.PRECISIONS, default=None, help="of their numbers; auto: what each is known to be right with")
         add_arguments(_parser, self.Settings)
         _arguments = _parser.parse_args(argv)
         try:
             _settings = from_namespace(self.Settings, _arguments)
+            self.where = {"device": _arguments.device, "precision": _arguments.digits}
+            devices.want(**self.where)
             if not (_arguments.picture or _arguments.table):
                 self.window(_settings).run()
                 return 0
@@ -504,6 +510,7 @@ class _Program:
         self._noted, self._remarks, self.kept = None, [], set()
         self.desk = Desk(self)
         self._shown_actions, self.values, self._swept, self._sweep_of, self._graph = None, {}, None, None, None
+        devices.listener = self._elsewhere
         _back = self.desk.begin()
         if settings.scene and "\n" not in settings.scene and os.path.isfile(settings.scene):
             self.desk.open(settings.scene)
@@ -907,6 +914,15 @@ class _Program:
                 return
         if self.state is not None:
             self.note(say("Done. ", "끝. ") + self.simulator.report(self.state, settings))
+
+    def again(self):
+        """What is there is reckoned on, by what the solvers now choose."""
+        if self.scene is not None and not self._wrong:
+            self.go(False)
+
+    def _elsewhere(self, line):
+        """A solver works on another device, or with other numbers, than before."""
+        self.note(line) if self.model is not None else self.status(line)
 
     def note(self, line, wrong=False):
         """A line of the log; the same one is not said twice in a row."""

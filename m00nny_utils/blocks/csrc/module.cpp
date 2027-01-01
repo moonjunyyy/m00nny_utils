@@ -86,7 +86,7 @@ static PyMethodDef Blocks_functions[] =
 {
     {"multiply", (PyCFunction)Blocks_multiply, METH_VARARGS, "A block matrix times a vector, on the processor."},
     {"solve",    (PyCFunction)(void(*)(void))Blocks_solve, METH_VARARGS | METH_KEYWORDS, "x of x - F1 F2 .. x = b: (bytes of x, steps, cycles, what is left over)."},
-    {"devices",  (PyCFunction)Device_devices,  METH_NOARGS,  "(kind, name, why not) of OpenCL and CUDA here."},
+    {"devices",  (PyCFunction)Device_devices,  METH_NOARGS,  "(kind, name, why not, whether it is a graphics card, whether it has 64-bit numbers) of OpenCL and CUDA here."},
     {"cuda_ptx", (PyCFunction)Device_cuda_ptx, METH_O,       "The CUDA kernels as PTX, compiled by NVRTC; needs no card."},
     {NULL, NULL, 0, NULL} /* sentinel */
 };

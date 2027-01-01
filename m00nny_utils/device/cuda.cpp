@@ -51,7 +51,7 @@ struct Compiler
         if (const int error = CreateProgram(&program, KERNELS, "kernels.cu", 0, nullptr, nullptr))
             throw std::runtime_error(std::string("NVRTC: ") + GetErrorString(error));
         const std::string target = "--gpu-architecture=" + architecture;
-        std::vector<const char*> options{single ? "-DREAL=float" : "-DREAL=double"};
+        std::vector<const char*> options{single ? "-DREAL=float" : "-DREAL=double", single ? "-DWIDE=0" : "-DWIDE=1"};
         if (!architecture.empty()) options.push_back(target.c_str());
         std::string text;
         std::size_t size = 0;
@@ -193,10 +193,11 @@ public:
         const Current current;
         demand(cuda().MemcpyHtoD(static_cast<const CudaBuffer&>(to).pointer + offset, from, bytes), "cuMemcpyHtoD");
     }
-    void read(const Buffer& from, void* to, std::size_t bytes) override
+    using Device::read;
+    void read(const Buffer& from, std::size_t offset, void* to, std::size_t bytes) override
     {
         const Current current;
-        demand(cuda().MemcpyDtoH(to, static_cast<const CudaBuffer&>(from).pointer, bytes), "cuMemcpyDtoH");
+        demand(cuda().MemcpyDtoH(to, static_cast<const CudaBuffer&>(from).pointer + offset, bytes), "cuMemcpyDtoH");
     }
     void run(const char* name, std::int64_t count, const std::vector<Argument>& arguments) override
     {
@@ -217,7 +218,11 @@ private:
 } // namespace
 
 std::unique_ptr<Device> open_cuda(bool single) { return std::make_unique<CudaDevice>(single); }
-std::string cuda_name() { return shared().name; }
+Found cuda_found()
+{
+    compiler();                                 // without it nothing can be done here
+    return {"cuda", shared().name, "", true, true};
+}
 std::string cuda_ptx(bool single) { return compiler().ptx(single, ""); }
 
 } // namespace m00nny::device

@@ -6,10 +6,11 @@ The work is C++ (csrc/): vector instructions on the processor, or kernels on a c
 first kind. The tables it reads H_0 and H_1 from are made here, with scipy, to the last few of 64 bits.
 """
 import functools
-import os
 
 import numpy as np
 
+from ..util import devices
+from ..util.words import say
 from .native import native
 
 _TERMS = 12                                                             # as waves.h has it
@@ -39,14 +40,14 @@ def _table(k, first, last):
     return np.ascontiguousarray(np.stack([_h.real, _h.imag], axis=-1).reshape(*_h.shape[:3], 4))
 
 
-def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, device=None, single=False, threads=1):
+def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, device=None, single=None, threads=1):
     """places, centres: complex x + iy. k: a number or several, their imaginary parts not below 0. a: [centre, k, order], the
     orders from -M to M (without the axis of k when k is one number, and then what is returned has none either).
 
     begin: for each centre the radius R its wave begins at. a is then of H_m(k r) e^{-i k R}: waves that die out quickly
     neither run out of the numbers' range nor cost anything where they have fallen by e^-cutoff since R.
     closest: a place nearer to a centre than this counts as so far away; at a centre itself there is no other way.
-    device: "cpu", "opencl", "cuda"; None: M00NNY_DEVICE, or the processor. single: a card counts in 32 bits."""
+    device: "cpu", "opencl", "cuda"; None: as util.devices chooses. single: a card counts in 32 bits."""
     _one = np.ndim(k) == 0
     _k = np.atleast_1d(np.asarray(k, complex))
     _z, _c = np.asarray(places, complex).ravel(), np.asarray(centres, complex).ravel()
@@ -70,6 +71,7 @@ def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, devic
     _numbers = _table(_k, _low, max(_low, _high))
     _inverse = 1 / _k
     _wave = np.stack([_k.real, _k.imag, _inverse.real, _inverse.imag], axis=1)
-    _data = native.outgoing(_at, _from, _wave, _numbers, _a, _low, float(cutoff), device or os.environ.get("M00NNY_DEVICE", "cpu"), single, threads)
+    _on = devices.choose(say("the sum of waves", "파동의 합"), _a.size * len(_z), 50_000_000, device=device, precision=None if single is None else "single" if single else "double")
+    _data = native.outgoing(_at, _from, _wave, _numbers, _a, _low, float(cutoff), _on.device, _on.single, threads)
     _ret = np.frombuffer(_data, complex).reshape(len(_k), len(_z))
     return _ret[0] if _one else _ret

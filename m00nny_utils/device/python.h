@@ -72,7 +72,7 @@ Device_devices(PyObject *, PyObject *)
         PyObject* list = PyList_New(0);
         for (const Found& one : all)
         {
-            PyObject* item = Py_BuildValue("sss", one.kind.c_str(), one.name.c_str(), one.why.c_str());
+            PyObject* item = Py_BuildValue("sssNN", one.kind.c_str(), one.name.c_str(), one.why.c_str(), PyBool_FromLong(one.card), PyBool_FromLong(one.doubles));
             if (!list || !item || PyList_Append(list, item) < 0) { Py_XDECREF(item); Py_XDECREF(list); return NULL; }
             Py_DECREF(item);
         }

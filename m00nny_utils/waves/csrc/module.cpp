@@ -68,7 +68,7 @@ static PyMethodDef Waves_functions[] =
 {
     {"extent",   (PyCFunction)Waves_extent,    METH_VARARGS, "(the least, the greatest) distance between a place and a centre."},
     {"outgoing", (PyCFunction)Waves_outgoing,  METH_VARARGS, "The sum, as a bytearray of complex numbers: [waves][places]."},
-    {"devices",  (PyCFunction)Device_devices,  METH_NOARGS,  "(kind, name, why not) of OpenCL and CUDA here."},
+    {"devices",  (PyCFunction)Device_devices,  METH_NOARGS,  "(kind, name, why not, whether it is a graphics card, whether it has 64-bit numbers) of OpenCL and CUDA here."},
     {"cuda_ptx", (PyCFunction)Device_cuda_ptx, METH_O,       "The CUDA kernels as PTX, compiled by NVRTC; needs no card."},
     {NULL, NULL, 0, NULL} /* sentinel */
 };
