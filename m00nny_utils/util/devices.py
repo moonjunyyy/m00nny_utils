@@ -1,12 +1,11 @@
-"""Where a solver does its work: on the processor, or on a card by CUDA or OpenCL, in 64-bit numbers or 32-bit ones. The solver says what it can and how
-much there is to do, and is told where to go; nothing that calls it has to know.
+"""Where a solver does its work: on the processor, or, where that is chosen, on a card by CUDA or OpenCL, in 64-bit numbers or 32-bit ones. The solver says
+what it can and is told where to go; nothing that calls it has to know.
 
-    on = choose("light in space", cells, least=200_000, usual="single", able=("single",))
+    on = choose("light in space", usual="single", able=("single",))
     native.light(.., on.device, on.single)
 
-What is wanted comes, the first that is said, from the call, from `want` (the menu of a program), from M00NNY_DEVICE and M00NNY_PRECISION, and is "auto"
-else: a card, if there is one that can and the work is large enough to be worth the way there, and the numbers that the solver is known to be right in.
-What cannot be is said, with why; no one is given fewer digits than were asked for.
+What is wanted comes, the first that is said, from the call, from `want` (the menu of a program), from M00NNY_DEVICE and M00NNY_PRECISION, and is the
+processor else. A card that is not there, or has not the digits that were asked for, is said, with why; a solver that has no kernels for it stays on the processor.
 """
 import functools
 import os
@@ -14,7 +13,7 @@ from typing import NamedTuple
 
 from .words import say
 
-DEVICES, PRECISIONS = ("auto", "cpu", "cuda", "opencl"), ("auto", "double", "single")
+DEVICES, PRECISIONS = ("cpu", "cuda", "opencl"), ("auto", "double", "single")
 
 
 class On(NamedTuple):
@@ -43,8 +42,8 @@ def found():
 
 
 def places():
-    """[(what `want` takes, how a menu calls it)]: itself, the processor, and the cards that there are."""
-    return [("auto", say("Where it is fastest", "알아서")), ("cpu", say("The processor", "CPU")),
+    """[(what `want` takes, how a menu calls it)]: the processor, and the cards that there are."""
+    return [("cpu", say("The processor", "CPU")),
             *((_k, f"{ {'cuda': 'CUDA', 'opencl': 'OpenCL'}[_k]}: {_name}") for _k, (_name, *_) in found().items() if _name)]
 
 
@@ -53,8 +52,8 @@ def digits():
 
 
 def want(device=None, precision=None):
-    """What the user of a program has chosen; None or "auto": nothing."""
-    _wanted["device"], _wanted["precision"] = (None if _v in (None, "auto") else _v for _v in (_one_of(device, DEVICES), _one_of(precision, PRECISIONS)))
+    """What the user of a program has chosen; None: nothing."""
+    _wanted["device"], _wanted["precision"] = _one_of(device, DEVICES), _one_of(precision, PRECISIONS)
 
 
 def _one_of(value, all):
@@ -63,42 +62,26 @@ def _one_of(value, all):
     return value
 
 
-def choose(solver, size, least=0, able=("double", "single"), usual="double", single_is_right=True, device=None, precision=None, cpu=("double",)):
-    """size, least: how much there is to do, and from how much on a card is worth it. able: the numbers that its kernels can be made with; () where it has
-    none. usual: what it takes where nothing is asked; single_is_right: whether 32 bits are known to be enough, where a card has no others. cpu: the
-    numbers that the processor's own way has."""
-    _device = _one_of(device or _wanted["device"] or os.environ.get("M00NNY_DEVICE") or "auto", DEVICES)
+def choose(solver, able=("double", "single"), usual="double", single_is_right=True, device=None, precision=None, cpu=("double",)):
+    """able: the numbers that its kernels can be made with; () where it has none. usual: what it takes where nothing is asked; single_is_right: whether 32 bits
+    are known to be enough, where a card has no others. cpu: the numbers that the processor's own way has."""
+    _device = _one_of(device or _wanted["device"] or os.environ.get("M00NNY_DEVICE") or "cpu", DEVICES)
     _precision = _one_of(precision or _wanted["precision"] or os.environ.get("M00NNY_PRECISION") or "auto", PRECISIONS)
-    _cpu = On("cpu", ((_precision if _precision in cpu else None) or (usual if usual in cpu else cpu[0])) == "single")
-
-    def on(kind):
-        """(On, None) or (None, why not)."""
-        _name, _why, _, _doubles = found().get(kind, ("", "", False, False))
+    _on, _why = None, ""
+    if _device != "cpu":
+        _name, _no, _, _doubles = found().get(_device, ("", "", False, False))
         if not _name:
-            return None, _why
-        if not able:
-            return None, say(f"{solver} has no kernels for a card yet", f"{solver}: 카드에서 도는 커널이 아직 없습니다")
-        if _precision != "auto":
-            if _precision not in able:
-                return None, say(f"{solver} is done on a card with other numbers than {_precision}", f"{solver}: 카드에서는 {_precision} 으로 풀지 않습니다")
-            if _precision == "double" and not _doubles:
-                return None, say(f"{_name} has no 64-bit numbers", f"{_name} 에는 배정밀도가 없습니다")
-            return On(kind, _precision == "single", _name), None
-        if usual in able and (usual == "single" or _doubles):
-            return On(kind, usual == "single", _name), None
-        if "single" in able and single_is_right:
-            return On(kind, True, _name), None
-        return None, say(f"{_name} has no 64-bit numbers, and {solver} is not known to be right without them", f"{_name} 에는 배정밀도가 없고, {solver} 은(는) 단정밀도로 맞는지 확인되지 않았습니다")
-
-    if _device == "auto":
-        _on = next((_o for _kind in ("cuda", "opencl") if size >= least and found().get(_kind, ("", "", False))[2] and (_o := on(_kind)[0])), _cpu)
-    elif _device == "cpu" or not able:          # a solver without kernels stays where it is, whatever was asked of all of them
-        _on = _cpu
-    else:
-        _on, _why = on(_device)
-        if _on is None:
-            raise ValueError(f"{_device}: {_why}")
-    tell(solver, _on, other=_precision == "double" and _on.single)
+            raise ValueError(f"{_device}: {_no}")
+        if _precision == "double" and not _doubles and able:
+            raise ValueError(f"{_device}: " + say(f"{_name} has no 64-bit numbers", f"{_name} 에는 배정밀도가 없습니다"))
+        _digits = _precision if _precision in able else usual if usual in able and (usual == "single" or _doubles) else "single" if "single" in able and single_is_right else None
+        if _digits is not None and (_digits == "single" or _doubles):
+            _on = On(_device, _digits == "single", _name)
+        else:
+            _why = say("it has no kernels for a card", "카드에서 도는 커널이 없습니다") if not able else say(f"it needs 64-bit numbers, and {_name} has none", f"배정밀도라야 하는데 {_name} 에는 없습니다")
+    if _on is None:
+        _on = On("cpu", (_precision if _precision in cpu else usual if usual in cpu else cpu[0]) == "single")
+    tell(solver, _on, _why, bool(_why) or _precision == "double" and _on.single)
     return _on
 
 
@@ -109,14 +92,3 @@ def tell(solver, on, why="", other=False):
         if listener is not None and (_before is not None or other or on.device != "cpu"):
             listener(f"{solver}: {on}" + (f" ({why})" if why else ""))
 
-
-def run(solver, on, work, asked=None):
-    """work(on), and on the processor where a card that nobody asked for has no room for it."""
-    try:
-        return work(on)
-    except RuntimeError as _error:
-        if on.device == "cpu" or (asked or _wanted["device"] or os.environ.get("M00NNY_DEVICE") or "auto") != "auto" or not any(_w in str(_error) for _w in ("MemAlloc", "OUT_OF_MEMORY", "(-4)", "(-5)", "(-61)", "CreateBuffer")):
-            raise
-        _cpu = On("cpu", on.single)
-        tell(solver, _cpu, say("the card has no room for it", "카드의 메모리가 모자랍니다"))
-        return work(_cpu)

@@ -126,7 +126,7 @@ void Outline::nodes(const std::vector<Node>& all, const std::string& which)
         for (const Node& node : all)
         {
             Row one{node};
-            GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5), *title = label_of(node.title, node.wrong ? "m00nny-wrong" : node.depth == 0 ? "heading" : nullptr);
+            GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5), *title = label_of(node.title, node.wrong ? "m00nny-wrong" : nullptr);
             one.mark = label_of("", "dim-label");
             gtk_widget_set_size_request(one.mark, 12, -1);
             one.note = label_of(node.note, "dim-label");

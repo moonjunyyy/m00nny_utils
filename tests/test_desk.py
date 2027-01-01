@@ -119,7 +119,7 @@ def test_the_window_keeps_what_is_open(tmp_path, folder):
     except NoDisplay as error:
         pytest.skip(str(error))
     kept = json.loads(next((tmp_path / "state").iterdir()).read_text())
-    assert len(kept["files"]) == 3 and "curves=right" in kept["panes"]
+    assert len(kept["files"]) == 3 and "curves=right" in kept["places"]
 
 
 def test_a_dialog_for_files_opens_where_the_system_knows_nothing_of_gtk(tmp_path):

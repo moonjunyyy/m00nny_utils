@@ -21,34 +21,37 @@ def there(monkeypatch, cuda=NONE, opencl=NONE):
     monkeypatch.setattr(devices, "found", lambda: {"opencl": opencl, "cuda": cuda})
 
 
-def test_alone(monkeypatch):
-    there(monkeypatch, GPU, GPU)
-    assert devices.choose("it", 100, least=1000) == On("cpu", False)
-    assert devices.choose("it", 2000, least=1000) == On("cuda", False, "a card")
-    assert devices.choose("it", 2000, least=1000, usual="single") == On("cuda", True, "a card")
-    assert devices.choose("it", 2000, least=1000, able=()) == On("cpu", False)
-    there(monkeypatch, opencl=CPU)              # a processor by another way is no card
-    assert devices.choose("it", 2000) == On("cpu", False)
+def test_nothing_said(monkeypatch):
+    there(monkeypatch, GPU, GPU)                # a card is for who chooses it
+    assert devices.choose("it") == On("cpu", False)
 
 
-def test_digits(monkeypatch):
-    there(monkeypatch, opencl=WEAK)
-    assert devices.choose("it", 1) == On("opencl", True, "a card without 64 bits")
-    assert devices.choose("it", 1, single_is_right=False) == On("cpu", False)
-    assert devices.choose("it", 1, precision="double") == On("cpu", False)
-    with pytest.raises(ValueError, match="64"):
-        devices.choose("it", 1, device="opencl", precision="double")
+def test_chosen(monkeypatch):
+    there(monkeypatch, GPU, WEAK)
+    assert devices.choose("it", device="cuda") == On("cuda", False, "a card")
+    assert devices.choose("it", device="cuda", usual="single") == On("cuda", True, "a card")
+    assert devices.choose("it", device="opencl") == On("opencl", True, "a card without 64 bits")
+    there(monkeypatch)
     with pytest.raises(ValueError, match="no driver"):
-        devices.choose("it", 1, device="cuda")
+        devices.choose("it", device="cuda")
+
+
+def test_what_a_solver_cannot(monkeypatch):
+    there(monkeypatch, opencl=WEAK)
+    assert devices.choose("it", able=(), device="opencl") == On("cpu", False)
+    assert devices.choose("it", able=("double",), device="opencl") == On("cpu", False)
+    assert devices.choose("it", single_is_right=False, device="opencl") == On("cpu", False)
+    with pytest.raises(ValueError, match="64"):
+        devices.choose("it", device="opencl", precision="double")
 
 
 def test_who_says_it(monkeypatch):
     there(monkeypatch, GPU, GPU)
     monkeypatch.setenv("M00NNY_DEVICE", "opencl")
-    assert devices.choose("it", 1, least=9).device == "opencl"
+    assert devices.choose("it").device == "opencl"
     devices.want("cuda", "single")
-    assert devices.choose("it", 1, least=9) == On("cuda", True, "a card")
-    assert devices.choose("it", 1, device="cpu").device == "cpu"
+    assert devices.choose("it") == On("cuda", True, "a card")
+    assert devices.choose("it", device="cpu").device == "cpu"
     with pytest.raises(ValueError):
         devices.want("abacus")
 
@@ -57,22 +60,10 @@ def test_what_is_told(monkeypatch):
     there(monkeypatch, GPU)
     _lines = []
     devices.listener = _lines.append
-    devices.choose("it", 1, least=9)
+    devices.choose("it")
     assert not _lines                           # where it always was
-    devices.choose("it", 10, least=9)
-    devices.choose("it", 10, least=9)
+    devices.want("cuda")
+    devices.choose("it"), devices.choose("it")
     assert len(_lines) == 1 and "CUDA a card" in _lines[0]
-    devices.choose("light", 1, least=9, able=("single",), usual="single", cpu=("single",), precision="double")
-    assert len(_lines) == 2                     # it has not the digits that were asked for
-
-
-def test_no_room(monkeypatch):
-    there(monkeypatch, GPU)
-
-    def work(on):
-        if on.device != "cpu":
-            raise RuntimeError("CUDA: MemAlloc failed (2, OUT_OF_MEMORY)")
-        return "done"
-    assert devices.run("it", devices.choose("it", 1), work) == "done"
-    with pytest.raises(RuntimeError):           # who asked for the card is told
-        devices.run("it", devices.choose("it", 1, device="cuda"), work, asked="cuda")
+    devices.choose("other", able=())
+    assert len(_lines) == 2 and "other: cpu" in _lines[1]

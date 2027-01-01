@@ -39,3 +39,11 @@ def test_a_drag_is_a_line_and_the_eraser_finds_it():
 def test_the_line_that_is_wrong_is_told(text, line):
     with pytest.raises(DeckError, match=str(line)):
         Deck(text)
+
+
+def test_what_it_is_reckoned_with():
+    assert Deck('compute(precision="double")').reckoned == {"precision": "double"}
+    assert Deck('compute("single", device="cpu")').reckoned == {"precision": "single", "device": "cpu"}
+    assert Deck("size(x=1, y=1)").reckoned == {}
+    with pytest.raises(DeckError, match="precision"):
+        Deck('compute(precision="half")')

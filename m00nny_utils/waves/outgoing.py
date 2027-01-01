@@ -47,7 +47,7 @@ def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, devic
     begin: for each centre the radius R its wave begins at. a is then of H_m(k r) e^{-i k R}: waves that die out quickly
     neither run out of the numbers' range nor cost anything where they have fallen by e^-cutoff since R.
     closest: a place nearer to a centre than this counts as so far away; at a centre itself there is no other way.
-    device: "cpu", "opencl", "cuda"; None: as util.devices chooses. single: a card counts in 32 bits."""
+    device: "cpu", "opencl", "cuda"; None: as was chosen (util.devices). single: a card counts in 32 bits."""
     _one = np.ndim(k) == 0
     _k = np.atleast_1d(np.asarray(k, complex))
     _z, _c = np.asarray(places, complex).ravel(), np.asarray(centres, complex).ravel()
@@ -71,7 +71,7 @@ def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, devic
     _numbers = _table(_k, _low, max(_low, _high))
     _inverse = 1 / _k
     _wave = np.stack([_k.real, _k.imag, _inverse.real, _inverse.imag], axis=1)
-    _on = devices.choose(say("the sum of waves", "파동의 합"), _a.size * len(_z), 50_000_000, device=device, precision=None if single is None else "single" if single else "double")
+    _on = devices.choose(say("the sum of waves", "파동의 합"), device=device, precision=None if single is None else "single" if single else "double")
     _data = native.outgoing(_at, _from, _wave, _numbers, _a, _low, float(cutoff), _on.device, _on.single, threads)
     _ret = np.frombuffer(_data, complex).reshape(len(_k), len(_z))
     return _ret[0] if _one else _ret

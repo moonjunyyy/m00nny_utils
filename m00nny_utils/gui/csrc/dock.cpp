@@ -58,23 +58,15 @@ GtkWidget* Dock::book()
     }), this);
     // what can be done with the pane that is in front, at the end of the row of titles
     GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    const auto word = [&](const char* name) { const auto found = words.find(name); return found == words.end() ? std::string(name) : found->second; };
-    const std::pair<const char*, const char*> all[] = {{"\u25a3", "sub"}, {"\u2197", "float"}, {"\u00d7", "away"}};
-    for (const auto& [sign, what] : all)
+    const auto word = words.find("menu");
+    GtkWidget* one = small_button("\u25be", word == words.end() ? "" : word->second);
+    g_object_set_data(G_OBJECT(one), "book", made);
+    g_signal_connect(one, "clicked", G_CALLBACK(+[](GtkButton* b, Dock* self)
     {
-        GtkWidget* one = small_button(sign, word(what));
-        g_object_set_data(G_OBJECT(one), "what", const_cast<char*>(what)), g_object_set_data(G_OBJECT(one), "book", made);
-        g_signal_connect(one, "clicked", G_CALLBACK(+[](GtkButton* b, Dock* self)
-        {
-            GtkWidget* at = GTK_WIDGET(g_object_get_data(G_OBJECT(b), "book"));
-            const int now = gtk_notebook_get_current_page(GTK_NOTEBOOK(at));
-            const std::string what = static_cast<const char*>(g_object_get_data(G_OBJECT(b), "what"));
-            if (now < 0) return;
-            const std::string name = name_of(page(at, now));
-            self->place(name, self->kind_of(at) == what ? "home" : what);       // once more: back
-        }), this);
-        gtk_box_append(GTK_BOX(row), one);
-    }
+        GtkWidget* at = GTK_WIDGET(g_object_get_data(G_OBJECT(b), "book"));
+        if (const int now = gtk_notebook_get_current_page(GTK_NOTEBOOK(at)); now >= 0) self->ask(GTK_WIDGET(b), name_of(page(at, now)));
+    }), this);
+    gtk_box_append(GTK_BOX(row), one);
     gtk_notebook_set_action_widget(GTK_NOTEBOOK(made), row, GTK_PACK_END);
     books.push_back(made);
     return made;
@@ -154,8 +146,10 @@ GtkWidget* Dock::sub_for(GtkWidget* one, int x, int y, int width, int height)
 void Dock::ask(GtkWidget* by, const std::string& name)
 {
     GtkWidget *popover = gtk_popover_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    for (const char* place : {"left", "right", "above", "below", "middle", "sub", "float", "away"})
+    const bool docked = kind_of(gtk_widget_get_ancestor(by, GTK_TYPE_NOTEBOOK)) == "docked";
+    for (const char* place : {"home", "left", "right", "above", "below", "middle", "sub", "float", "away"})
     {
+        if (docked && std::string(place) == "home") continue;       // it is there
         const auto word = words.find(place);
         GtkWidget* one = gtk_button_new_with_label(word == words.end() ? place : word->second.c_str());
         gtk_button_set_has_frame(GTK_BUTTON(one), FALSE);

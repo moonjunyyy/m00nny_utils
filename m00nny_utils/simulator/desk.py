@@ -13,14 +13,14 @@ from ..util.words import keys, say
 from . import glyphs, look, modules, parts
 from .action import label
 from .help import Assistant
+from .prefs import Preferences
 
 STATE = "M00NNY_STATE"                          # the folder of what is kept; empty: nothing is
 RECENT = 10
-PANES = [("model", say("Model", "모델")), ("script", say("Script", "스크립트")), ("settings", say("Settings", "설정")), ("picture", say("Picture", "그림")), ("curves", say("Curves", "곡선")), ("log", say("Log", "기록"))]
+PANES = [("model", say("Model", "모델")), ("script", say("Script", "스크립트")), ("settings", say("Properties", "속성")), ("picture", say("Picture", "그림")), ("curves", say("Curves", "곡선")), ("log", say("Log", "기록"))]
 PLACES = [("left", say("To the left", "왼쪽으로")), ("right", say("To the right", "오른쪽으로")), ("above", say("Above", "위로")), ("below", say("Below", "아래로")), ("middle", say("Behind the picture", "그림과 겹치게")),
-          ("sub", say("A window within this one", "창 안의 작은 창으로")), ("float", say("A window of its own", "따로 뜬 창으로")), ("away", say("Put away", "감추기"))]
-USUAL = {"words": True, "letters": 10.5, "side": True, "live": False, "theme": "system", "face": "", "script face": "", "vim": False, "device": "auto", "precision": "auto"}
-THEMES = [("system", say("As the system", "시스템 설정대로")), ("light", say("Light", "밝게")), ("dark", say("Dark", "어둡게"))]
+          ("home", say("Back to its place", "제자리로")), ("sub", say("A window within this one", "창 안의 작은 창으로")), ("float", say("A window of its own", "따로 뜬 창으로")), ("away", say("Put away", "감추기"))]
+USUAL = {"labels": False, "letters": 10.5, "lists": False, "live": False, "theme": "system", "face": "", "script face": "", "vim": False, "device": "cpu", "precision": "auto"}
 
 
 class File:
@@ -55,7 +55,8 @@ class Desk:
             else:
                 self.help.help["view"] = _view
         self._kept, self._there, self._ready = None, [], False
-        self._which = "panes of the tree" if self.sim.TREE else "panes"        # panes that were put about for the other window say nothing of this one
+        self.prefs = Preferences(self)
+        self._which = "places of the tree" if self.sim.TREE else "places"        # panes that were put about for the other window say nothing of this one
 
     @staticmethod
     def _new_title(n):
@@ -75,7 +76,7 @@ class Desk:
         _w.tools([(_n, _l, keys(_h), _w.strokes(glyphs.command(_n))) if _n else None for _n, _l, _h in (
             ("new", say("New", "새로"), say("A new script  Ctrl+N", "새 스크립트  Ctrl+N")), ("open", say("Open", "열기"), say("Open a file  Ctrl+O", "파일 열기  Ctrl+O")), ("save", say("Save", "저장"), say("Save  Ctrl+S", "저장  Ctrl+S")),
             ("", "", ""), ("undo", say("Undo", "되돌리기"), "Ctrl+Z"), ("redo", say("Redo", "다시"), "Ctrl+Shift+Z"), ("", "", ""), ("run", say("Run", "실행"), say("Reckon it  Ctrl+Enter", "계산하기  Ctrl+Enter")), ("", "", ""),
-            *([("picture", say("Picture", "그림 저장"), say("Write the picture as a PNG", "그림을 PNG 로 내보내기")), ("table", say("Table", "표 저장"), say("Write the curves as a CSV", "곡선을 CSV 로 내보내기")), ("usual", say("Panes", "처음 배치"), say("The panes as at first", "판을 처음 자리로")), ("", "", "")] if self.sim.TREE else []))])
+            )])
         if self.help:
             _w.words([*self.help.words, *self.help.names])
         _path = self._file()
@@ -109,10 +110,10 @@ class Desk:
             self.main = self.main if self.main in self.files else next(iter(self.files))
             self.show(self.shown if self.shown in self.files else self.main)
         self.where()
-        _w.letters(self.set["words"], self.set["letters"])
+        _w.letters(self.set["labels"], self.set["letters"])
         self.dress()
         self.set["vim"] and _w.act("vim on")
-        _w.side(self.set["side"] and self.help is not None)
+        _w.side(self.set["lists"] and self.help is not None)
         self._ready = True
         self.menus()
         self.told()
@@ -140,9 +141,25 @@ class Desk:
             self.window.status(str(_error))
 
     def where(self):
-        """Tells the solvers what was chosen in the menu, or, before that, on the command line."""
-        self.set |= {_k: _v for _k, _v in self.window.simulator.where.items() if _v}
-        devices.want(self.set["device"], self.set["precision"])
+        """Tells the solvers what counts: what the command line said, else the script, else the preferences."""
+        if self.set["device"] not in dict(devices.places()):        # the card was taken out since
+            self.set["device"] = "cpu"
+        devices.want(**{_k: self.sim.where.get(_k) or getattr(self.window.scene, "reckoned", {}).get(_k) or self.set[_k] for _k in ("device", "precision")})
+
+    def apply(self, what):
+        """A preference is another now."""
+        _w = self.window
+        if what in ("device", "precision"):
+            self.where()
+            _w.again()
+        elif what in ("theme", "face", "script face", "faces"):
+            self.dress()
+        elif what == "vim":
+            _w.act("vim on" if self.set["vim"] else "vim off")
+        _w.side(self.set["lists"] and self.help is not None)
+        _w.letters(self.set["labels"], self.set["letters"])
+        _w.tick("set:lists", self.set["lists"])
+        self.keep()
 
     def dress(self):
         """The theme and the letters of the window."""
@@ -410,9 +427,11 @@ class Desk:
             return self.run(name)
         if kind in ("face", "script face"):
             self.set[kind] = name
-            self.dress()
-            self.menus()
-            self.keep()
+            self.apply(kind)
+            self.prefs.show(False)
+            return True
+        if kind.startswith("sheet "):
+            self.prefs.event(kind[6:], name)
             return True
         if kind == "vim":
             self.vim(name)
@@ -563,19 +582,14 @@ class Desk:
                  ("close", say("Close the tab", "탭 닫기"), "<Control>w"), ("quit", say("Quit", "끝내기"), "<Control>q")]
         _edit = [("undo", say("Undo", "되돌리기"), "~<Control>z"), ("redo", say("Redo", "다시 하기"), "~<Control><Shift>z"), None, ("cut", say("Cut", "잘라내기"), "~<Control>x"), ("copy", say("Copy", "복사"), "~<Control>c"),
                  ("paste", say("Paste", "붙여넣기"), "~<Control>v"), ("all", say("Select all", "모두 선택"), "~<Control>a"), None, ("find", say("Find and replace", "찾기 · 바꾸기"), "<Control>f"),
-                 ("comment", say("Comment", "주석으로 / 주석 풀기"), "~<Control>slash"), *([("set:vim", say("Vim keys", "Vim 키"), "", _tick(self.set["vim"]))] if _script else []), ("fold", say("Fold the parts", "조각 모두 접기")), ("unfold", say("Unfold the parts", "조각 모두 펴기"))]
+                 ("comment", say("Comment", "주석으로 / 주석 풀기"), "~<Control>slash"), ("fold", say("Fold the parts", "조각 모두 접기")), ("unfold", say("Unfold the parts", "조각 모두 펴기")), None, ("preferences", say("Preferences ..", "설정 .."), "<Control>comma")]
         _panes = [(_name, [*((f"pane:{_n}:{_to}", _l, "", _tick(_at.get(_n) == _to)) for _to, _l in PLACES)]) for _n, _name in PANES if _n in _at]
         _view = [*((f"show:{_k}", _v.name, "", _tick(getattr(_w.settings, "show", None) == _k)) for _k, _v in _s.VIEWS.items()), None,
-                 *_panes, ("usual", say("The panes as at first", "처음 배치로")), None,
-                 *([("set:side", say("Files and parts", "파일 · 조각 목록"), "<Control>b", _tick(self.set["side"]))] if _script else []), ("set:words", say("Names under the buttons", "단추 이름 보이기"), "", _tick(self.set["words"])),
-                 None, (say("Theme", "테마"), [(f"theme:{_k}", _l, "", _tick(self.set["theme"] == _k)) for _k, _l in THEMES]),
-                 (say("Font", "글꼴"), [("face", (say("Of the window: ", "화면: ") + (self.set["face"] or say("usual", "기본"))) + " .."), ("script_face", (say("Of the script: ", "스크립트: ") + (self.set["script face"] or say("usual", "기본"))) + " .."), None,
-                                       ("faces", say("The usual ones", "기본으로"))]),
+                 (say("Panes", "판"), [*_panes, None, ("usual", say("The panes as at first", "처음 배치로"))]),
+                 *([("set:lists", say("Files and parts", "파일 · 조각 목록"), "<Control>b", _tick(self.set["lists"]))] if _script else []), None,
                  ("larger", say("Larger letters", "글자 크게"), "<Control>plus"), ("smaller", say("Smaller letters", "글자 작게"), "<Control>minus")]
-        _run = [("run", say("Run", "실행"), "F5"), *([("set:live", say("Run while I write", "쓰는 대로 실행"), "", _tick(self.set["live"]))] if _script else []),
-                *(("press:" + _p.name, _p.label) for _p in _w._infos.values() if _p.button and _p.group == "bar"), None,
-                (say("Reckon on", "계산하는 곳"), [(f"device:{_k}", _l, "", _tick(self.set["device"] == _k)) for _k, _l in devices.places()]),
-                (say("Digits", "정밀도"), [(f"precision:{_k}", _l, "", _tick(self.set["precision"] == _k)) for _k, _l in devices.digits()])]
+        _run = [("run", say("Run", "실행"), "F5"),
+                *(("press:" + _p.name, _p.label) for _p in _w._infos.values() if _p.button and _p.group == "bar")]
         _all = [(say("File", "파일"), _file), (say("Edit", "편집"), _edit), (say("View", "보기"), _view)]
         if _script:
             _all.append((say("Insert", "넣기"), [*((f"put:{_n}", f"{_n}   {self.help.help[_n].text}") for _n in self.help.words if _n in self.help.help), None,
@@ -635,40 +649,16 @@ class Desk:
             _w.arrange(f"{_pane}={_to}")
         elif _what == "usual":
             _w.arrange("#tree=first")
-        elif _what == "theme":
-            self.set["theme"] = _of
-            for _k, _ in THEMES:
-                _w.tick("theme:" + _k, _k == _of)
-            self.dress()
-            self.keep()
-        elif _what in ("device", "precision"):  # the solvers find it out for themselves, and what is there is reckoned on there
-            self.set[_what] = _of
-            self.window.simulator.where = {}    # from here on the menu counts
-            for _k, _ in devices.places() if _what == "device" else devices.digits():
-                _w.tick(f"{_what}:{_k}", _k == _of)
-            self.where()
-            self.keep()
-            _w.again()
-        elif _what in ("face", "script_face"):
-            _kind = _what.replace("_", " ")
-            _w.ask(_kind, say("Font of the window", "화면 글꼴") if _what == "face" else say("Font of the script", "스크립트 글꼴"), self.set[_kind])
-        elif _what == "faces":
-            self.set |= {"face": "", "script face": ""}
-            self.dress()
-            self.menus()
-            self.keep()
+        elif _what == "preferences":
+            self.prefs.show()
         elif _what == "set":
             self.set[_of] = not self.set[_of]
-            _w.tick(name, self.set[_of])
-            if _of == "vim":
-                _w.act("vim on" if self.set[_of] else "vim off")
-            _w.side(self.set["side"] and self.help is not None)
-            _w.letters(self.set["words"], self.set["letters"])
-            self.keep()
+            self.apply(_of)
+            self.prefs.show(False)
         elif _what in ("larger", "smaller"):
             self.set["letters"] = min(max(self.set["letters"] + (1 if _what == "larger" else -1), 7), 28)
-            _w.letters(self.set["words"], self.set["letters"])
-            self.keep()
+            self.apply("letters")
+            self.prefs.show(False)
         elif _what == "press":
             _w.pressed(_of)
         elif _what == "run":
@@ -705,9 +695,10 @@ Ctrl+D   the line again (script), a copy (picture)
 Alt+Up, Alt+Down   move the line
 Ctrl+B   the list of files and parts
 Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+W   save, open, new, close
-Edit > Vim keys: h j k l, w b e, d c y with motions and text objects, v V, . u / n, :w :q :make (run) :%s
+Ctrl+,   preferences
+Vim keys (Preferences, Script editor): h j k l, w b e, d c y with motions and text objects, v V, . u / n, :w :q :make (run) :%s
 On the picture: arrows, Delete, Ctrl+Z, and the keys of the actions
-Panes: draw one by its title to a side of another, or onto its middle; ▣ a window within this one, ↗ one of its own, × away (View brings it back)""", """Ctrl+Enter, F5   실행
+Panes: draw one by its title to a side of another, or onto its middle; ▾ at its title has the rest (View brings back what was put away)""", """Ctrl+Enter, F5   실행
 Ctrl+Space   여기에 쓸 수 있는 말
 Tab   다음 채울 자리, 또는 들여쓰기
 Ctrl+/   주석
@@ -716,6 +707,7 @@ Ctrl+D   줄 복제(스크립트), 물체 복제(그림)
 Alt+위, Alt+아래   줄 옮기기
 Ctrl+B   파일 · 조각 목록
 Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+W   저장, 열기, 새로, 닫기
-편집 > Vim 키: h j k l, w b e, d c y 와 이동·텍스트 객체, v V, . u / n, :w :q :make(실행) :%s
+Ctrl+,   설정
+Vim 키(설정 → 스크립트 편집기): h j k l, w b e, d c y 와 이동·텍스트 객체, v V, . u / n, :w :q :make(실행) :%s
 그림에서: 화살표, Delete, Ctrl+Z, 그리고 action 에 정한 키
-판: 제목을 끌어 다른 판의 가장자리에 놓으면 그쪽에 나란히, 가운데에 놓으면 겹쳐집니다. ▣ 창 안의 작은 창, ↗ 따로 뜬 창, × 감추기 (보기 메뉴에서 다시 켭니다)"""))
+판: 제목을 끌어 다른 판의 가장자리에 놓으면 그쪽에 나란히, 가운데에 놓으면 겹쳐집니다. 제목줄의 ▾ 에 나머지가 있습니다 (감춘 판은 보기 → 판에서 다시 켭니다)"""))

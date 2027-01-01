@@ -68,6 +68,7 @@ PyObject* Window_words      (WindowObject *self, PyObject *args);
 PyObject* Window_tree        (WindowObject *self, PyObject *args);
 PyObject* Window_form        (WindowObject *self, PyObject *args);
 PyObject* Window_log         (WindowObject *self, PyObject *args);
+PyObject* Window_sheet       (WindowObject *self, PyObject *args);
 PyObject* Window_parts      (WindowObject *self, PyObject *args);
 PyObject* Window_files      (WindowObject *self, PyObject *args);
 PyObject* Window_side       (WindowObject *self, PyObject *args);
@@ -135,6 +136,7 @@ static PyMethodDef Window_methods[] =
     {"words",     (PyCFunction)Window_words,      METH_VARARGS, "Words of the script that are coloured."},
     {"tree",      (PyCFunction)Window_tree,       METH_VARARGS, "([(id, title, note, depth, wrong, [(what, name), ..]), ..], chosen): what the simulation is made of."},
     {"form",      (PyCFunction)Window_form,       METH_VARARGS, "(title, text, [(name, label, kind, value, usual, unit, help, choices, words), ..]): the settings of what is chosen."},
+    {"sheet",     (PyCFunction)Window_sheet,      METH_VARARGS, "(title, pages as of tree, which, its title, its text, its settings as of form, open): a window of its own beside it."},
     {"log",       (PyCFunction)Window_log,        METH_VARARGS, "(line, wrong): one more line of the log."},
     {"parts",     (PyCFunction)Window_parts,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},
     {"files",     (PyCFunction)Window_files,      METH_VARARGS, "(title, path, note, on, here) each: beside the script."},

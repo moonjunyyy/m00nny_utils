@@ -850,6 +850,29 @@ Window_words
     return with(self, [&](Window& w) { w.words(each_of<std::string>(a0, text_of)); });
 }
 
+std::vector<Node> nodes_of(PyObject* list)
+{
+    return each_of<Node>(list, [](PyObject* one)
+    {
+        const char *id, *title, *note;
+        int depth, wrong;
+        PyObject* add;
+        if (!PyArg_ParseTuple(one, "sssipO", &id, &title, &note, &depth, &wrong, &add)) throw PythonError();
+        return Node{id, title, note, depth, wrong != 0, pairs_of(add)};
+    });
+}
+
+std::vector<Setting> settings_of(PyObject* list)
+{
+    return each_of<Setting>(list, [](PyObject* one)
+    {
+        const char *name, *label, *kind, *value, *usual, *unit, *help;
+        PyObject *choices, *words;
+        if (!PyArg_ParseTuple(one, "sssssssOO", &name, &label, &kind, &value, &usual, &unit, &help, &choices, &words)) throw PythonError();
+        return Setting{name, label, kind, value, usual, unit, help, texts_of(choices), texts_of(words)};
+    });
+}
+
 PyObject*
 Window_tree
 (WindowObject *self, PyObject *args)
@@ -857,17 +880,7 @@ Window_tree
     PyObject* list;
     const char* chosen;
     if (!PyArg_ParseTuple(args, "Os", &list, &chosen)) return NULL;
-    return with(self, [&](Window& w)
-    {
-        w.tree(each_of<Node>(list, [](PyObject* one)
-        {
-            const char *id, *title, *note;
-            int depth, wrong;
-            PyObject* add;
-            if (!PyArg_ParseTuple(one, "sssipO", &id, &title, &note, &depth, &wrong, &add)) throw PythonError();
-            return Node{id, title, note, depth, wrong != 0, pairs_of(add)};
-        }), chosen);
-    });
+    return with(self, [&](Window& w) { w.tree(nodes_of(list), chosen); });
 }
 
 PyObject*
@@ -877,16 +890,18 @@ Window_form
     const char *title, *text;
     PyObject* list;
     if (!PyArg_ParseTuple(args, "ssO", &title, &text, &list)) return NULL;
-    return with(self, [&](Window& w)
-    {
-        w.form(title, text, each_of<Setting>(list, [](PyObject* one)
-        {
-            const char *name, *label, *kind, *value, *usual, *unit, *help;
-            PyObject *choices, *words;
-            if (!PyArg_ParseTuple(one, "sssssssOO", &name, &label, &kind, &value, &usual, &unit, &help, &choices, &words)) throw PythonError();
-            return Setting{name, label, kind, value, usual, unit, help, texts_of(choices), texts_of(words)};
-        }));
-    });
+    return with(self, [&](Window& w) { w.form(title, text, settings_of(list)); });
+}
+
+PyObject*
+Window_sheet
+(WindowObject *self, PyObject *args)
+{
+    const char *title, *chosen, *head, *text;
+    PyObject *pages, *list;
+    int open;
+    if (!PyArg_ParseTuple(args, "sOsssOp", &title, &pages, &chosen, &head, &text, &list, &open)) return NULL;
+    return with(self, [&](Window& w) { w.sheet(title, nodes_of(pages), chosen, head, text, settings_of(list), open != 0); });
 }
 
 PyObject*

@@ -17,6 +17,7 @@ import sys
 
 import numpy as np
 
+from ..util import devices
 from ..util.words import say
 from . import vectors
 from .action import Action
@@ -166,19 +167,22 @@ def shifted(what, dx, dy=None):
 
 class Deck:
     """text: the script. After it has run: sizes {"x": (from, to), ..}, regions, in the order they were written."""
-    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place", "sweep", "measure", "view")
+    WORDS = ("size", "region", "circle", "polygon", "cylinder", "drawing", "tilt", "place", "sweep", "measure", "view", "compute")
+    FIRST = "size(x=20, y=15)"                  # the line that every script has
     NAMES = {}
+    HELP = {"compute": Help('compute(precision="‹double›")', say("With how many digits it is solved, and where. What is not said is as in the preferences.", "어떤 정밀도로 어디서 풀지. 안 적은 것은 설정을 따릅니다."),
+                            precision=say('"single" (32 bits), "double" (64 bits), or "auto": what each solver is right with', '"single"(32비트), "double"(64비트), "auto" 는 풀이마다 맞는 것'), device='"cpu", "cuda", "opencl"')}
     PLAIN = None                                # the material of what is given none; None: one has to be given
     ALSO = {"size": "box domain width height area 크기 영역 계산 상자 폭 높이", "region": "rectangle block wall slab obstacle electrode rect 사각형 네모 벽 장애물 판 전극 기둥 물체",
             "circle": "ball disc hole round cylinder 원 공 구멍 동그라미 원기둥", "polygon": "triangle wing shape points airfoil 다각형 삼각형 날개 모양 꼭짓점", "cylinder": "post pillar rod 원기둥 기둥 막대 3차원",
             "drawing": "picture image svg bitmap import logo 그림 이미지 도면 불러오기 비트맵", "tilt": "rotate turn angle 회전 돌리기 기울이기 각도", "place": "import include module file 불러오기 모듈 파일 넣기",
-            "sweep": "parameter scan vary graph 변수 훑기 바꿔가며 그래프", "measure": "plot graph output probe value 재기 측정 그래프 값 결과", "view": "color colour palette plot show display theme 색 색상 보기 그림 화면 표시 눈금"}
+            "sweep": "parameter scan vary graph 변수 훑기 바꿔가며 그래프", "measure": "plot graph output probe value 재기 측정 그래프 값 결과", "compute": "precision device gpu cuda opencl single double float 정밀도 장치 그래픽카드 단정밀도 배정밀도 계산", "view": "color colour palette plot show display theme 색 색상 보기 그림 화면 표시 눈금"}
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
     def __init__(self, text="", folder=".", known=(), values=None):
         """values: {name of a sweep: which of its values it has this time}."""
         self.text, self.folder, self.known, self.values = text, folder, known, dict(values or {})
-        self.sizes, self.regions, self.settings, self.actions, self.sweeps, self.wanted, self.look = {}, [], {}, [], [], [], {}
+        self.sizes, self.regions, self.settings, self.actions, self.sweeps, self.wanted, self.look, self.reckoned = {}, [], {}, [], [], [], {}, {}
         _names = {"np": np, "math": math, "pi": math.pi, "sin": math.sin, "cos": math.cos, "sqrt": math.sqrt, "__name__": "__script__", "shifted": shifted, **self.NAMES,
                   **{_w: getattr(self, _w) for _w in self.WORDS}}
         self.library = Library(folder, {**_names, "size": self._size_of_a_part})
@@ -315,6 +319,13 @@ class Deck:
         """What the picture shows, and how: the settings of the results by their names (look.py)."""
         self.look |= ({} if show is None else {"show": show}) | more
         self.look_line = sys._getframe(1).f_lineno - 1
+
+    def compute(self, precision=None, device=None):
+        """With which numbers it is reckoned, and where; what is not said is as in the preferences."""
+        for _what, _value, _all in (("precision", precision, devices.PRECISIONS), ("device", device, devices.DEVICES)):
+            if _value is not None and _value not in _all:
+                raise DeckError(say(f"{_what}: one of ", f"{_what} 은(는) 이 중 하나입니다: ") + ", ".join(f'"{_a}"' for _a in _all))
+        self.reckoned = {_k: _v for _k, _v in (("precision", precision), ("device", device)) if _v is not None}
 
     @functools.cached_property
     def rest(self):

@@ -96,3 +96,24 @@ def use(simulator, settings, user, picture=None):
     _thread.join()
     if _failed:
         raise _failed[0]
+
+
+def emptied(window):
+    """Every script is closed, so that one is there that says nothing: every branch of its tree is looked at, and everything that can be put there is."""
+    _desk = window.desk
+    for _key in list(_desk.files):
+        _desk._gone(_key)
+    assert not window.settings.scene.strip() and not window.scene.text.strip()
+    _nodes = [(_n.name, _n.branch.words, _n.first, _n.branch.once) for _n in window.model.nodes]
+    for _name, *_ in _nodes:
+        window.event("node", _name, 0)
+    for _name, _words, _first, _once in _nodes:
+        for _word in [f"{_words[0]}@{_first}"] if _first is not None else () if _once else _words:
+            if _word in ("place", "drawing"):               # asks for a file
+                continue
+            window.write("\n")
+            window.event("add", _word, 0)
+            if not window.settings.scene.strip():       # it goes by something that has to be there first, and says so
+                continue
+            assert window.scene.sizes and not window._wrong, (_word, window._wrong)
+    window.write("\n")

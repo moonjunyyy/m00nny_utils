@@ -81,7 +81,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
     std::map<std::string, GtkWidget*> summaries, step_rows;
     Editor* script = nullptr;                               // the first text of several lines
     std::unique_ptr<Dock> dock;
-    std::unique_ptr<Outline> outline;
+    std::unique_ptr<Outline> outline, pages_of_sheet;
+    GtkWidget* sheet_window = nullptr;
     std::unique_ptr<Log> log;
     Menus menus;
     GtkWidget *tool_row = nullptr, *action_row = nullptr;
@@ -1137,7 +1138,7 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         std::map<std::string, std::string> words;
         for (const auto& [name, word] : options.panes) words[name] = word;
         dock->owner(GTK_WINDOW(window), words);
-        dock->usual(options.outline ? "H0.23(V0.52(model,settings),H0.60(V0.70(picture,curves+log),script))" : "H0.42(script+settings,V0.72(picture,curves))");
+        dock->usual(options.outline ? "H0.21(V0.50(model,settings),H0.64(V0.74(picture,curves+log),script))" : "H0.42(script+settings,V0.72(picture,curves))");
         dock->arrange("#tree=first");
         dock->changed = [this] { if (owner && owner->on_event) guard([&] { owner->on_event("layout", "", 0); }); };
         gtk_box_append(GTK_BOX(all), menus.bar);
@@ -1162,20 +1163,51 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         return name;
     }
 
+    void sheet(const std::string& title, const std::vector<Node>& all, const std::string& chosen, const std::string& head, const std::string& text, const std::vector<Setting>& form, bool open)
+    {
+        if (!sheet_window)
+        {
+            if (!open) return;
+            pages_of_sheet = std::make_unique<Outline>();
+            pages_of_sheet->told = [this](const std::string& kind, const std::string& what) { if (owner && owner->on_event) guard([&] { owner->on_event("sheet " + kind, what, 0); }); };
+            sheet_window = gtk_window_new();
+            gtk_window_set_transient_for(GTK_WINDOW(sheet_window), GTK_WINDOW(window));
+            gtk_window_set_hide_on_close(GTK_WINDOW(sheet_window), TRUE);
+            gtk_window_set_default_size(GTK_WINDOW(sheet_window), 620, 380);
+            GtkWidget* both = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+            gtk_widget_set_size_request(pages_of_sheet->tree, 170, -1);
+            gtk_widget_set_hexpand(pages_of_sheet->settings, TRUE);
+            for (GtkWidget* w : {pages_of_sheet->tree, gtk_separator_new(GTK_ORIENTATION_VERTICAL), pages_of_sheet->settings}) gtk_box_append(GTK_BOX(both), w);
+            gtk_window_set_child(GTK_WINDOW(sheet_window), both);
+            GtkEventController* keys = gtk_event_controller_key_new();
+            g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType, State* state) -> gboolean
+            {
+                if (key != GDK_KEY_Escape) return FALSE;
+                gtk_window_close(GTK_WINDOW(state->sheet_window));
+                return TRUE;
+            }), this);
+            gtk_widget_add_controller(sheet_window, keys);
+        }
+        if (!open && !gtk_widget_get_visible(sheet_window)) return;
+        gtk_window_set_title(GTK_WINDOW(sheet_window), title.c_str());
+        pages_of_sheet->nodes(all, chosen), pages_of_sheet->form(head, text, form);
+        if (open) gtk_window_present(GTK_WINDOW(sheet_window));
+    }
+
     void restyle()
     {
         char size[32];
         std::snprintf(size, sizeof size, "%.1fpt", letters);
         std::string css = "button.m00nny-tile { padding: 3px 1px; } .m00nny-tools button, .m00nny-hand button { padding: 3px 5px; min-height: 0; }"
-            " .m00nny-tools { padding: 3px 8px; } .m00nny-hand flowboxchild { padding: 1px; } .m00nny-small { padding: 1px 6px; min-height: 0; min-width: 0; }"
+            " .m00nny-tools { padding: 2px 6px; } .m00nny-tools button:not(:hover):not(:active):not(:checked), button.m00nny-tile:not(:hover):not(:active):not(:checked) { background: none; border-color: transparent; box-shadow: none; } .m00nny-hand flowboxchild { padding: 1px; } .m00nny-small { padding: 1px 6px; min-height: 0; min-width: 0; }"
             " .m00nny-tab { border-bottom: 2px solid transparent; } .m00nny-here { border-bottom-color: #2a5da8; } .m00nny-here button { font-weight: bold; }"
             " .m00nny-side { padding: 4px; } .m00nny-side row { padding: 1px 2px; } .m00nny-find { padding: 4px; } .m00nny-hint { padding: 3px 8px; font-size: 9.5pt; } .m00nny-wrong { color: #b3261e; }"
-            " .m00nny-tree row { padding: 2px 4px; min-height: 0; } .m00nny-tree button { padding: 0 6px; min-height: 0; min-width: 0; } .m00nny-form { padding: 10px; } .m00nny-form entry, .m00nny-form button { min-height: 26px; padding-top: 0; padding-bottom: 0; }"
+            " .m00nny-tree row { padding: 1px 4px; min-height: 0; } .m00nny-tree button { padding: 0 6px; margin: 0; min-height: 0; min-width: 0; } .m00nny-form { padding: 10px; } .m00nny-form entry, .m00nny-form button { min-height: 26px; padding-top: 0; padding-bottom: 0; }"
             " .m00nny-sub { background-color: @theme_bg_color; border: 1px solid alpha(#000, 0.35); border-radius: 6px; box-shadow: 0 4px 14px alpha(#000, 0.3); }"
             " .m00nny-grip { padding: 1px 8px; background-color: alpha(#2a5da8, 0.16); color: alpha(currentColor, 0.55); } .m00nny-corner { padding: 0 3px; font-size: 8pt; color: alpha(currentColor, 0.5); }"
             " .m00nny-to-left { box-shadow: inset 90px 0 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-right { box-shadow: inset -90px 0 0 -10px alpha(#2a5da8, 0.35); }"
             " .m00nny-to-above { box-shadow: inset 0 80px 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-below { box-shadow: inset 0 -80px 0 -10px alpha(#2a5da8, 0.35); } .m00nny-to-behind { box-shadow: inset 0 0 0 6px alpha(#2a5da8, 0.55); }"
-            " .m00nny-book > header > tabs { min-height: 6px; } .m00nny-book > header > tabs > tab { padding: 3px 12px; } .m00nny-mode { padding: 2px 8px; font-weight: bold; color: #2a5da8; }"
+            " .m00nny-book > header { padding: 0 2px; } .m00nny-book > header > tabs { min-height: 6px; } .m00nny-book > header > tabs > tab { padding: 0 10px; margin: 0; min-height: 24px; } .m00nny-mode { padding: 2px 8px; font-weight: bold; color: #2a5da8; }"
             " window, popover { font-family: " + face_of(theme().face, false) + "; } .m00nny-mode, .monospace, textview.m00nny-script { font-family: " + face_of(theme().script_face, true) + "; } textview.m00nny-script { font-size: " + std::string(size) + "; }";
         if (theme().dark)                       // the same blue, as it reads on dark
             for (const auto& [from, to] : {std::pair<std::string, std::string>{"#2a5da8", "#7ab0f5"}, {"#b3261e", "#f28b82"}})
@@ -1435,6 +1467,8 @@ struct Window::State : std::enable_shared_from_this<Window::State>
         menus.dispose();
         GtkWidget* gone = window;
         if (outline) outline->dispose();
+        if (pages_of_sheet) pages_of_sheet->dispose();
+        if (sheet_window) gtk_window_destroy(GTK_WINDOW(std::exchange(sheet_window, nullptr)));
         if (dock) dock->dispose();
         gtk_window_destroy(GTK_WINDOW(gone));
         dock.reset();
@@ -1616,6 +1650,10 @@ void Window::save(std::string path) { state->post([path = std::move(path)](State
 
 void Window::tree(std::vector<Node> all, std::string chosen) { state->post([=](State& s) { if (s.outline) s.outline->nodes(all, chosen); }); }
 void Window::form(std::string title, std::string text, std::vector<Setting> all) { state->post([=](State& s) { if (s.outline) s.outline->form(title, text, all); }); }
+void Window::sheet(std::string title, std::vector<Node> pages, std::string chosen, std::string head, std::string text, std::vector<Setting> all, bool open)
+{
+    state->post([=](State& s) { s.sheet(title, pages, chosen, head, text, all, open); });
+}
 void Window::log(std::string line, bool wrong) { state->post([=](State& s) { if (s.log) s.log->add(line, wrong); }); }
 
 void Window::menus(std::vector<MenuItem> all)
@@ -1809,6 +1847,7 @@ void Window::save(std::string) {}
 void Window::tree(std::vector<Node>, std::string) {}
 void Window::form(std::string, std::string, std::vector<Setting>) {}
 void Window::log(std::string, bool) {}
+void Window::sheet(std::string, std::vector<Node>, std::string, std::string, std::string, std::vector<Setting>, bool) {}
 void Window::menus(std::vector<MenuItem>) {}
 void Window::tick(const std::string&, bool) {}
 void Window::tools(std::vector<ToolButton>) {}

@@ -49,9 +49,9 @@ def devices():
 def solve(factors, b, tolerance=1e-8, device=None, single=None, threads=1, restart=200, cycles=20):
     """x of x - F1 F2 .. x = b, and How it went.
 
-    device: "cpu", "opencl", "cuda"; None: as util.devices chooses. single: the steps in 32-bit numbers, begun
+    device: "cpu", "opencl", "cuda"; None: as was chosen (util.devices). single: the steps in 32-bit numbers, begun
     again from what is left over in 64 bits until the tolerance is met: for cards slow in 64 bits."""
-    _on = devices_.choose(say("linear systems", "연립방정식"), len(b), 20_000, device=device, precision=None if single is None else "single" if single else "double")
+    _on = devices_.choose(say("linear systems", "연립방정식"), device=device, precision=None if single is None else "single" if single else "double")
     _device, single = _on.device, _on.single
     _x, _steps, _cycles, _left = native.solve(tuple(_f._parts for _f in factors), np.ascontiguousarray(b, np.complex128), _device, single,
                                               threads, restart, cycles, tolerance)

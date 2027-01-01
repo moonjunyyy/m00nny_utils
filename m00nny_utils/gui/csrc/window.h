@@ -182,6 +182,8 @@ public:
     void tree(std::vector<Node> all, std::string chosen);           // on_event("node", id), ("add", what), ("remove", id)
     void form(std::string title, std::string text, std::vector<Setting> all);   // on_event("field", name and, a line each, what its parts are now)
     void log(std::string line, bool wrong);
+    // a window beside it with pages (its nodes) and the form of the one that is chosen: on_event("sheet node", id), ("sheet field", as of form); open: else only where it is open
+    void sheet(std::string title, std::vector<Node> pages, std::string chosen, std::string head, std::string text, std::vector<Setting> all, bool open);
     void menus(std::vector<MenuItem> all);
     void tick(const std::string& id, bool on);          // of a menu
     void tools(std::vector<ToolButton> all);

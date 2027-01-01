@@ -450,7 +450,7 @@ class Simulator:
         _parser.add_argument("--picture", metavar="PNG", help="write the picture at the end to this file, without a window")
         _parser.add_argument("--table", metavar="CSV", help="write the curves to this file, without a window")
         _parser.add_argument("--pixels", type=int, default=800, help="width and height of the picture")
-        _parser.add_argument("--device", choices=devices.DEVICES, default=None, help="where the solvers work; auto: on a graphics card where that is worth it")
+        _parser.add_argument("--device", choices=devices.DEVICES, default=None, help="where the solvers work, those that have kernels for a card")
         _parser.add_argument("--digits", choices=devices.PRECISIONS, default=None, help="of their numbers; auto: what each is known to be right with")
         add_arguments(_parser, self.Settings)
         _arguments = _parser.parse_args(argv)
@@ -462,6 +462,7 @@ class Simulator:
                 self.window(_settings).run()
                 return 0
             _settings, _scene = self.scene_of(_settings)
+            devices.want(**{_k: _v or getattr(_scene, "reckoned", {}).get(_k) for _k, _v in self.where.items()})
             _state = self.finish(_settings, _scene)
             if _arguments.picture:
                 _view = self.write_picture(_state, _settings, _arguments.picture, _arguments.pixels)
@@ -502,7 +503,7 @@ class _Program:
         if settings.example == "own" and not settings.scene and _sim.FIRST:
             settings = dataclasses.replace(settings, example=_sim.FIRST)
         super().__init__(settings, _sim.TITLE, x_label=_sim.X_LABEL, y_label=_sim.Y_LABEL, width=_sim.SIZE[0], height=_sim.SIZE[1],
-                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=340 if _sim.TREE else max(_sim.PANEL + 100, 440), desk=True, panes=PANES + PLACES, outline=_sim.TREE)
+                         groups=[(_n, _title, _text) for _n, (_title, _text) in _sim.GROUPS.items()], panel=340 if _sim.TREE else max(_sim.PANEL + 100, 440), desk=True, panes=[*PANES, *PLACES, ("menu", say("Where this pane is", "이 판의 자리"))], outline=_sim.TREE)
         self.state, self.paused, self.scene = None, False, None
         self._tracers, self._scale, self._from, self._folder, self._wrong, self._sketch, self._told, self._outlines, self._seen = None, {}, None, ".", "", None, "", None, (0.0, 1.0, 0.0, 1.0)
         self.hand = Hand(self) if _sim.SCRIPT and hasattr(_sim.Scene, "things") else None
@@ -617,6 +618,7 @@ class _Program:
                 fresh |= _name in _sim.FRESH
                 self.set(_name, getattr(_settings, _name))
         self.scene = _scene
+        self.desk.where()                       # the script may say it
         if _sim.TREE and (_before is None or _before.text != _scene.text):
             _said, self._remarks = self._remarks, _sim.remarks(_settings, _scene)
             for _line, _is in self._remarks:

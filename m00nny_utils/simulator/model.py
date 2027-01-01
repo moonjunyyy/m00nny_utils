@@ -10,6 +10,7 @@ import ast
 import re
 from typing import Any, Callable, NamedTuple
 
+from ..util import devices
 from ..util.words import say
 from . import look as looks
 from .edit import Editor
@@ -60,6 +61,13 @@ class Node(NamedTuple):
 
 FROM_TO = ("", "~")
 XY = ("x", "y")
+COMPUTE = Branch("compute", say("Computing", "계산"), ("compute",), True, note=lambda _s: ", ".join(({**dict(devices.digits()), **dict(devices.places())}.get(_v, _v)) for _v in _s.reckoned.values()) or say("as in the preferences", "설정대로"))
+
+
+def compute():
+    """The fields of compute(..)."""
+    return [Field("precision", say("Precision", "정밀도"), "choice", usual="", choices=["", *devices.PRECISIONS], names=(say("as in the preferences", "설정대로"), *(_l for _, _l in devices.digits())), quoted=True),
+            Field("device", say("Device", "장치"), "choice", usual="", choices=["", *devices.DEVICES], names=(say("as in the preferences", "설정대로"), "CPU", "CUDA", "OpenCL"), quoted=True)]
 
 
 class Model:
@@ -67,8 +75,25 @@ class Model:
 
     def __init__(self, window):
         self.window, self.sim, self.chosen, self.nodes, self.editor, self._quiet = window, window.simulator, "", [], None, False
+        self._bare = None
 
     # ── what there is ──
+
+    def scene(self):
+        """The scene; of a script that says nothing yet, one of a box alone: what the fields and what is added go by."""
+        _scene = self.window.scene
+        if not self._empty():
+            return _scene
+        if self._bare is None:
+            self._bare = self.sim.Scene(self._first(), _scene.folder)
+        return self._bare
+
+    def _empty(self):
+        return not self.window.scene.text.strip()
+
+    def _first(self):
+        """The line that every script has."""
+        return self.sim.Scene.FIRST + "\n"
 
     def _read(self):
         _scene = self.window.scene
@@ -135,10 +160,10 @@ class Model:
             return
         if self.node() is None:
             self.chosen = next((_n.name for _n in self.nodes if _n.branch.words), "")
-        _all, _scene = [], self.window.scene
+        _all, _scene, _empty = [], self.scene(), self._empty()
         for _n in self.nodes:
             _add = [(_w, self.sim.WORD_NAMES.get(_w, _w)) for _w in _n.branch.words] if _n.depth == 0 and not _n.branch.once and not _n.branch.fixed else [(_n.branch.words[0] + "@" + _n.first, say("A part of this side", "이 변의 구간"))] if _n.first is not None else []
-            _all.append((_n.name, _n.title, self._note(_n, _scene), _n.depth, False, _add))
+            _all.append((_n.name, _n.title, "" if _empty else self._note(_n, _scene), _n.depth, False, _add))
         self.window.tree(_all, self.chosen)
         self.form()
 
@@ -197,7 +222,7 @@ class Model:
         return _source(_n), False
 
     def form(self):
-        _n, _scene = self.node(), self.window.scene
+        _n, _scene = self.node(), self.scene() if self.window.scene is not None else None
         if _n is None:
             return self.window.form("", "", [])
         _all, _b = [], _n.branch
@@ -234,7 +259,7 @@ class Model:
                 continue
             _all.append(("=" + _name, _p.label, "choice" if _p.choices is not None else "switch" if _p.type is bool else "number", ("1" if _v else "0") if _p.type is bool else str(_v), "", _p.unit or "", _p.help or "",
                          [str(_c) for _c in _p.choices or ()], [str(_c) for _c in _p.names or ()] if _p.choices is not None else []))
-        if _b.told is not None and _n.depth == 0:
+        if _b.told is not None and _n.depth == 0 and not self._empty():
             _all += [("", _label, "said", _value, "", _unit, "", [], []) for _label, _value, _unit in _b.told(_scene)]
         if _n.depth == 0 and not _n.word and _b.words and not _b.fixed:
             _all += [("+" + _w, say("Add: ", "추가: ") + self.sim.WORD_NAMES.get(_w, _w), "button", "", "", "", "", [], []) for _w in _b.words]
@@ -244,7 +269,7 @@ class Model:
             _all += [("+" + _w, f"{_w}\n{_help[_w].text}", "button", "", "", "", re.sub("[‹›]", "", _help[_w].line), [], []) for _w in self.window.desk.help.words if _w in _help and _w != "size"] + [("", _b.text, "prose", "", "", "", "", [], [])]
         else:
             _said = _b.text if _n.depth == 0 and _b.text else None
-        _of = self.sim.Scene.HELP.get(_n.word)
+        _of = self.window.desk.help.help.get(_n.word) if self.window.desk.help is not None else None
         self.window.form(_n.title if _n.depth == 0 or not _n.word else f"{self.sim.WORD_NAMES.get(_n.word, _n.word)}  {_n.title}" if self.sim.WORD_NAMES.get(_n.word, _n.word) not in _n.title else _n.title,
                          _said or (_of.text if _of else ""), _all)
 
@@ -276,6 +301,10 @@ class Model:
 
     def _place(self, word):
         """What was put there is held on the picture too, to be moved to where it goes."""
+        if word == "place":                     # another script: which one is asked for
+            return self.window.desk.menu("place")
+        if word == "drawing":                   # comes as a file that is dropped on the window does
+            return self.window.ask_file(say("A picture or an SVG", "그림이나 SVG"))
         if self._do(lambda: self.add(word)) and self.window.scene is not None and self.node() is not None:
             self.choose(self.chosen)
 
@@ -330,7 +359,7 @@ class Model:
 
     def look(self, name, value, usual, first):
         """The new text with a setting of the results in its view(..), or None (look.py)."""
-        if not self._read():
+        if not self._read() or self._empty():
             return None
         return looks.written(self.editor, name, value, usual, first)
 
@@ -345,7 +374,7 @@ class Model:
     def write(self, name, values):
         """The new text, with an argument as it is in the form now."""
         _n, _e = self.node(), self.editor
-        _f = next(_f for _f in self.sim.fields(_n.word, self.window.scene) if _f.name == name)
+        _f = next(_f for _f in self.sim.fields(_n.word, self.scene()) if _f.name == name)
         _there, _values = self._argument(_n, name), [_v.strip() for _v in values]
         if _f.kind == "pair":
             if len(_values) == 1:               # an expression
@@ -376,7 +405,7 @@ class Model:
 
     def _line(self, node, name, value):
         """A call that was not there, with one argument."""
-        _names, _needs = self.sim.positions(node.word, None), self.sim.needs(node.word, self.window.scene)
+        _names, _needs = self.sim.positions(node.word, None), self.sim.needs(node.word, self.scene())
         _all = dict(_needs) | {name: value}
         if node.first is not None:
             return f'{node.word}("{node.first}", ' + ", ".join(f"{_k}={_v}" if _k != _names[1] else _v for _k, _v in sorted(_all.items(), key=lambda _a: _names.index(_a[0]))) + ")"
@@ -395,6 +424,8 @@ class Model:
 
     def _insert(self, word, line):
         """The line comes after what belongs before it in the tree."""
+        if self._empty():
+            return self.window.scene.text.rstrip() + (self._first() if word != "size" else "") + line + "\n"
         _tree, _e, _before = self.editor.tree, self.editor, set()
         for _b in self.sim.tree(self.window.scene):
             _before |= set(_b.words)
@@ -416,7 +447,7 @@ class Model:
         _n = 1
         while f"{word}{_n}" in _taken:
             _n += 1
-        _text = self._insert(word, self.sim.fresh(word, self.window.scene, _first or f"{word}{_n}"))
+        _text = self._insert(word, self.sim.fresh(word, self.scene(), _first or f"{word}{_n}"))
         _calls = lambda _t: [ast.dump(_c) for _c in sorted((_c for _c in ast.walk(ast.parse(living(_t))) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Name) and _c.func.id == word), key=lambda _c: (_c.lineno, _c.col_offset))]     # noqa: E731
         _was, _is = _calls(self.window.scene.text), _calls(_text)
         self.chosen = f"{word}:{next((_i for _i, _c in enumerate(_is) if _i >= len(_was) or _c != _was[_i]), 0)}"
