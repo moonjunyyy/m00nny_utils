@@ -58,8 +58,7 @@ class Preferences:
 
     def _compute(self):
         _all = [self._choice("device", say("Device", "장치"), devices.places()), self._choice("precision", say("Precision", "정밀도"), devices.digits(), say("A solver that has other numbers alone says so in the log.", "풀이가 그 정밀도로 풀지 못하면 기록에 남깁니다."))]
-        _none = [(_k, _why) for _k, (_name, _why, *_) in devices.found().items() if not _name]
-        _all += [self._said({"cuda": "CUDA", "opencl": "OpenCL"}[_k], say("not here: ", "쓸 수 없음: ") + _why) for _k, _why in _none]
+        _all += [self._said(_name, say("not here: ", "쓸 수 없음: ") + _why) for _name, _why in devices.missing()]
         _own = getattr(self.desk.window.scene, "reckoned", {})
         if _own:
             _all.append(self._said(say("This script says", "지금 스크립트"), ", ".join({**dict(devices.places()), **dict(devices.digits())}.get(_v, _v) for _v in _own.values())))

@@ -171,12 +171,12 @@ class Deck:
     FIRST = "size(x=20, y=15)"                  # the line that every script has
     NAMES = {}
     HELP = {"compute": Help('compute(precision="‹double›")', say("With how many digits it is solved, and where. What is not said is as in the preferences.", "어떤 정밀도로 어디서 풀지. 안 적은 것은 설정을 따릅니다."),
-                            precision=say('"single" (32 bits), "double" (64 bits), or "auto": what each solver is right with', '"single"(32비트), "double"(64비트), "auto" 는 풀이마다 맞는 것'), device='"cpu", "cuda", "opencl"')}
+                            precision=say('"single" (32 bits), "double" (64 bits), or "auto": what each solver is right with', '"single"(32비트), "double"(64비트), "auto" 는 풀이마다 맞는 것'), device='"cpu", "cuda", "mps", "opencl"')}
     PLAIN = None                                # the material of what is given none; None: one has to be given
     ALSO = {"size": "box domain width height area 크기 영역 계산 상자 폭 높이", "region": "rectangle block wall slab obstacle electrode rect 사각형 네모 벽 장애물 판 전극 기둥 물체",
             "circle": "ball disc hole round cylinder 원 공 구멍 동그라미 원기둥", "polygon": "triangle wing shape points airfoil 다각형 삼각형 날개 모양 꼭짓점", "cylinder": "post pillar rod 원기둥 기둥 막대 3차원",
             "drawing": "picture image svg bitmap import logo 그림 이미지 도면 불러오기 비트맵", "tilt": "rotate turn angle 회전 돌리기 기울이기 각도", "place": "import include module file 불러오기 모듈 파일 넣기",
-            "sweep": "parameter scan vary graph 변수 훑기 바꿔가며 그래프", "measure": "plot graph output probe value 재기 측정 그래프 값 결과", "compute": "precision device gpu cuda opencl single double float 정밀도 장치 그래픽카드 단정밀도 배정밀도 계산", "view": "color colour palette plot show display theme 색 색상 보기 그림 화면 표시 눈금"}
+            "sweep": "parameter scan vary graph 변수 훑기 바꿔가며 그래프", "measure": "plot graph output probe value 재기 측정 그래프 값 결과", "compute": "precision device gpu cuda mps metal opencl single double float 정밀도 장치 그래픽카드 단정밀도 배정밀도 계산", "view": "color colour palette plot show display theme 색 색상 보기 그림 화면 표시 눈금"}
     settings, formulas, items = {}, {}, ()      # what the frame of a simulator asks a scene for
 
     def __init__(self, text="", folder=".", known=(), values=None):

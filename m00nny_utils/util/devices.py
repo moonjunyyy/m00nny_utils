@@ -1,4 +1,4 @@
-"""Where a solver does its work: on the processor, or, where that is chosen, on a card by CUDA or OpenCL, in 64-bit numbers or 32-bit ones. The solver says
+"""Where a solver does its work: on the processor, or, where that is chosen, on a card by CUDA, OpenCL or Metal ("mps", a Mac's; 32-bit numbers alone), in 64-bit numbers or 32-bit ones. The solver says
 what it can and is told where to go; nothing that calls it has to know.
 
     on = choose("light in space", usual="single", able=("single",))
@@ -9,11 +9,13 @@ processor else. A card that is not there, or has not the digits that were asked 
 """
 import functools
 import os
+import sys
 from typing import NamedTuple
 
 from .words import say
 
-DEVICES, PRECISIONS = ("cpu", "cuda", "opencl"), ("auto", "double", "single")
+DEVICES, PRECISIONS = ("cpu", "cuda", "mps", "opencl"), ("auto", "double", "single")
+CALLED = {"cuda": "CUDA", "mps": "Metal", "opencl": "OpenCL"}
 
 
 class On(NamedTuple):
@@ -23,7 +25,7 @@ class On(NamedTuple):
 
     def __str__(self):
         _digits = say("32-bit numbers", "단정밀도") if self.single else say("64-bit numbers", "배정밀도")
-        return f"{self.device if self.device == 'cpu' else {'cuda': 'CUDA', 'opencl': 'OpenCL'}[self.device] + ' ' + self.name}, {_digits}"
+        return f"{self.device if self.device == 'cpu' else CALLED[self.device] + ' ' + self.name}, {_digits}"
 
 
 _wanted = {"device": None, "precision": None}
@@ -38,13 +40,19 @@ def found():
         from ..waves.native import native
         return {_kind: tuple(_more) for _kind, *_more in native.devices()}
     except (ImportError, RuntimeError) as _error:
-        return {_kind: ("", str(_error), False, False) for _kind in ("opencl", "cuda")}
+        return {_kind: ("", str(_error), False, False) for _kind in CALLED}
 
 
 def places():
     """[(what `want` takes, how a menu calls it)]: the processor, and the cards that there are."""
     return [("cpu", say("The processor", "CPU")),
-            *((_k, f"{ {'cuda': 'CUDA', 'opencl': 'OpenCL'}[_k]}: {_name}") for _k, (_name, *_) in found().items() if _name)]
+            *((_k, f"{CALLED[_k]}: {_name}") for _k, (_name, *_) in found().items() if _name)]
+
+
+def missing():
+    """[(how a menu calls it, why it is not here)], of those that this computer could have: Metal is a Mac's, and CUDA is no longer."""
+    _never = "cuda" if sys.platform == "darwin" else "mps"
+    return [(CALLED[_k], _why) for _k, (_name, _why, *_) in found().items() if not _name and _k != _never]
 
 
 def digits():
@@ -92,3 +100,8 @@ def tell(solver, on, why="", other=False):
         if listener is not None and (_before is not None or other or on.device != "cpu"):
             listener(f"{solver}: {on}" + (f" ({why})" if why else ""))
 
+
+
+if __name__ == "__main__":                      # python -m m00nny_utils.util.devices: what there is here
+    for _kind, (_name, _why, _card, _doubles) in found().items():
+        print(f"{_kind:8}{_name or '-':32}{_why or ('32, 64 bits' if _doubles else '32 bits')}")

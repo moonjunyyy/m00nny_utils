@@ -15,6 +15,7 @@ struct Argument
 {
     std::size_t size = 0;
     alignas(8) unsigned char bytes[8] = {};
+    bool memory = false;                        // a buffer, where the driver is told so
     template <typename T>
     static Argument of(T value)
     {
@@ -52,17 +53,20 @@ public:
 // Each throws std::runtime_error when there is no such device, saying why.
 std::unique_ptr<Device> open_opencl(bool single);
 std::unique_ptr<Device> open_cuda(bool single);
+std::unique_ptr<Device> open_metal(bool single);
 
-/* OpenCL and CUDA there are here, each by the name of its device or why there is none. */
+/* OpenCL, CUDA and Metal there are here, each by the name of its device or why there is none. */
 struct Found { std::string kind, name, why; bool card = false, doubles = false; };      // card: a graphics card, and not a processor by OpenCL's way; doubles: has 64-bit numbers
 Found opencl_found();
 Found cuda_found();
+Found metal_found();
 std::vector<Found> devices();
 
-std::unique_ptr<Device> open(const std::string& name, bool single);     // "opencl", "cuda"
+std::unique_ptr<Device> open(const std::string& name, bool single);     // "opencl", "cuda", "mps": Metal
 std::string cuda_ptx(bool single);     // by NVRTC alone: shows that they compile where there is no card
+std::string metal_text();              // the kernels as Metal is given them
 
-/* The kernels of the extension, which gives this: KERNEL_WORDS and its own text, one for both compilers. */
+/* The kernels of the extension, which gives this: KERNEL_WORDS and its own text, one for all compilers. */
 extern const char* const KERNELS;
 
 /* What the text may use beside REAL (float, double), WIDE (REAL has 64 bits), KERNEL, GLOBAL, FUNCTION (before what a kernel calls), R(0.5), a
@@ -73,6 +77,16 @@ extern const char* const KERNELS;
 #define GLOBAL
 #define FUNCTION static __device__ inline
 #define AT ((long)blockIdx.x * blockDim.x + threadIdx.x)
+#elif defined(__METAL_VERSION__)
+#define GLOBAL device
+#define FUNCTION static inline
+#define AT ((long)at_)
+using metal::cos; using metal::exp; using metal::fabs; using metal::isnan; using metal::log; using metal::sin; using metal::sqrt;
+FUNCTION float expm1(float x)
+{
+    float u = exp(x), less = u - 1;
+    return u == 1 ? x : less == -1 ? -1 : less * x / log(u);
+}
 #else
 #pragma OPENCL FP_CONTRACT ON
 #if WIDE

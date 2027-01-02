@@ -18,6 +18,9 @@ const char* const m00nny::device::KERNELS = KERNEL_WORDS R"(
 #if defined(__CUDACC__)
 #define BITS_OF(x) (*(BITS*)&(x))
 #define REAL_OF(x) (*(REAL*)&(x))
+#elif defined(__METAL_VERSION__)
+#define BITS_OF(x) as_type<int>(x)
+#define REAL_OF(x) as_type<float>(x)
 #elif WIDE
 #define BITS_OF(x) as_long(x)
 #define REAL_OF(x) as_double(x)

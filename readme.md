@@ -161,7 +161,7 @@ measure("끝 바로 위", lambda s: s.field(0.45, h + 0.1), unit="V/µm")     # 
 
 | | |
 | --- | --- |
-| `M00NNY_DEVICE` | 풀이를 돌릴 곳: `cpu`(기본), `cuda`, `opencl`. 창에서는 설정, `compute(..)`, `--device` 가 정한다 |
+| `M00NNY_DEVICE` | 풀이를 돌릴 곳: `cpu`(기본), `cuda`, `mps`(맥의 Metal, 단정밀도만), `opencl`. 창에서는 설정, `compute(..)`, `--device` 가 정한다 |
 | `M00NNY_PRECISION` | 그 정밀도: `auto`(풀이마다 맞다고 확인한 것), `double`, `single`. 명령줄은 `--digits` |
 | `M00NNY_LANG` | 프로그램이 쓰는 말: `ko`, `en`(없으면 시스템의 말) |
 | `M00NNY_STATE` | 창이 배치와 열린 파일을 적어 두는 폴더. 비우면 아무것도 적지 않는다 |

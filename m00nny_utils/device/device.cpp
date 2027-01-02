@@ -24,13 +24,14 @@ std::unique_ptr<Device> open(const std::string& name, bool single)
 {
     if (name == "opencl") return open_opencl(single);
     if (name == "cuda") return open_cuda(single);
-    throw std::invalid_argument("no device is called " + name + ": cpu, opencl or cuda");
+    if (name == "mps") return open_metal(single);
+    throw std::invalid_argument("no device is called " + name + ": cpu, opencl, cuda or mps");
 }
 
 std::vector<Found> devices()
 {
     std::vector<Found> all;
-    const struct { const char* kind; Found (*found)(); } kinds[] = {{"opencl", opencl_found}, {"cuda", cuda_found}};
+    const struct { const char* kind; Found (*found)(); } kinds[] = {{"opencl", opencl_found}, {"cuda", cuda_found}, {"mps", metal_found}};
     for (const auto& one : kinds)
     {
         Found found;

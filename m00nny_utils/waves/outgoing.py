@@ -47,7 +47,7 @@ def outgoing(places, centres, k, a, begin=0.0, cutoff=np.inf, closest=0.0, devic
     begin: for each centre the radius R its wave begins at. a is then of H_m(k r) e^{-i k R}: waves that die out quickly
     neither run out of the numbers' range nor cost anything where they have fallen by e^-cutoff since R.
     closest: a place nearer to a centre than this counts as so far away; at a centre itself there is no other way.
-    device: "cpu", "opencl", "cuda"; None: as was chosen (util.devices). single: a card counts in 32 bits."""
+    device: "cpu", "opencl", "cuda", "mps"; None: as was chosen (util.devices). single: a card counts in 32 bits."""
     _one = np.ndim(k) == 0
     _k = np.atleast_1d(np.asarray(k, complex))
     _z, _c = np.asarray(places, complex).ravel(), np.asarray(centres, complex).ravel()

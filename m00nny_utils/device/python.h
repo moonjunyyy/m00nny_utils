@@ -86,5 +86,11 @@ Device_cuda_ptx(PyObject *, PyObject *single)
     return guarded([&] { return PyUnicode_FromString(cuda_ptx(PyObject_IsTrue(single) == 1).c_str()); });
 }
 
+inline PyObject*
+Device_metal_text(PyObject *, PyObject *)
+{
+    return guarded([] { return PyUnicode_FromString(metal_text().c_str()); });
+}
+
 } // namespace m00nny::device
 #endif // LIBM00NNY_DEVICE_PYTHON_H
